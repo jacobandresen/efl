@@ -2,7 +2,16 @@
 # include <config.h>
 #endif
 
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+
 #include <Ecore.h>
+#include <Ecore_Con.h>
 #include <Ecore_Ipc.h>
 
 #include "efreetd.h"
@@ -18,6 +27,7 @@ static Ecore_Event_Handler *hnd_data = NULL;
 static int clients = 0;
 static Ecore_Timer *quit_timer_start = NULL;
 static Ecore_Timer *quit_timer = NULL;
+static int instance_lock_fd = -1;
 
 static Eina_Bool
 _cb_quit_timer(void *data EINA_UNUSED)
@@ -249,10 +259,56 @@ send_signal_mime_cache_build(void)
    _broadcast(ipc, 4 /* mime cache build */, 1, NULL, 0);
 }
 
+/* Allow only one efreetd per user socket. When two clients start at the same
+ * time, each may spawn an efreetd. ecore_con's stale-socket check can race
+ * between bind() and listen(), so the second daemon unlinks the first one's
+ * socket and rebinds. The orphaned daemon can still win the cache lock and
+ * then broadcast cache updates to no clients, leaving them waiting forever
+ * (e.g. Enlightenment stuck on its splash screen). Hold an flock beside the
+ * socket for the daemon's lifetime; a second daemon exits instead. */
+static Eina_Bool
+_single_instance_lock(void)
+{
+   char *sock, *p, buf[PATH_MAX];
+
+   sock = ecore_con_local_path_new(EINA_FALSE, "efreetd", 0);
+   if (!sock) return EINA_TRUE;
+   if (snprintf(buf, sizeof(buf), "%s.lock", sock) >= (int)sizeof(buf))
+     {
+        free(sock);
+        return EINA_TRUE;
+     }
+   for (p = strchr(buf + 1, '/'); p; p = strchr(p + 1, '/'))
+     {
+        *p = 0;
+        mkdir(buf, S_IRWXU);
+        *p = '/';
+     }
+   instance_lock_fd = open(buf, O_RDWR | O_CREAT | O_CLOEXEC, S_IRUSR | S_IWUSR);
+   if (instance_lock_fd < 0) goto out;
+   if (flock(instance_lock_fd, LOCK_EX | LOCK_NB) == 0)
+     {
+        /* We are the only daemon, so any existing socket file is stale (left
+         * by a killed efreetd). Remove it: efl_net_server_unix fails to
+         * re-bind over a stale socket and would never start listening. */
+        unlink(sock);
+        goto out;
+     }
+   if (errno != EWOULDBLOCK) goto out;
+   free(sock);
+   close(instance_lock_fd);
+   instance_lock_fd = -1;
+   return EINA_FALSE;
+out:
+   free(sock);
+   return EINA_TRUE;
+}
+
 Eina_Bool
 ipc_init(void)
 {
    if (init > 0) return EINA_TRUE;
+   if (!_single_instance_lock()) return EINA_FALSE;
    if (!ecore_ipc_init()) return EINA_FALSE;
    ipc = ecore_ipc_server_add(ECORE_IPC_LOCAL_USER, "efreetd", 0, NULL);
    if (!ipc)
