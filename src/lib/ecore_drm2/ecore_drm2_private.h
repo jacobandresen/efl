@@ -307,6 +307,7 @@ struct _Ecore_Drm2_Device
 Eina_Bool _fb_atomic_flip_test(Ecore_Drm2_Output *output);
 void _ecore_drm2_fb_ref(Ecore_Drm2_Fb *);
 void _ecore_drm2_fb_deref(Ecore_Drm2_Fb *);
+void _ecore_drm2_output_cursor_clear(Ecore_Drm2_Output *output);
 void _ecore_drm2_fb_buffer_release(Ecore_Drm2_Output *output, Ecore_Drm2_Output_State *s);
 
 /* extern int (*sym_drmClose)(int fd); */
@@ -334,6 +335,7 @@ extern void (*sym_drmModeFreeEncoder)(drmModeEncoderPtr ptr);
 extern void *(*sym_drmModeGetCrtc)(int fd, uint32_t crtcId);
 extern void (*sym_drmModeFreeCrtc)(drmModeCrtcPtr ptr);
 extern int (*sym_drmModeSetCrtc)(int fd, uint32_t crtcId, uint32_t bufferId, uint32_t x, uint32_t y, uint32_t *connectors, int count, drmModeModeInfoPtr mode);
+extern int (*sym_drmModeSetCursor)(int fd, uint32_t crtcId, uint32_t bo_handle, uint32_t width, uint32_t height);
 extern void *(*sym_drmModeGetResources)(int fd);
 extern void (*sym_drmModeFreeResources)(drmModeResPtr ptr);
 extern void *(*sym_drmModeGetConnector)(int fd, uint32_t connectorId);
