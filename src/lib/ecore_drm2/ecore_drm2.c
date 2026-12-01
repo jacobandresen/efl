@@ -28,6 +28,7 @@ void (*sym_drmModeFreeEncoder)(drmModeEncoderPtr ptr) = NULL;
 void *(*sym_drmModeGetCrtc)(int fd, uint32_t crtcId) = NULL;
 void (*sym_drmModeFreeCrtc)(drmModeCrtcPtr ptr) = NULL;
 int (*sym_drmModeSetCrtc)(int fd, uint32_t crtcId, uint32_t bufferId, uint32_t x, uint32_t y, uint32_t *connectors, int count, drmModeModeInfoPtr mode) = NULL;
+int (*sym_drmModeSetCursor)(int fd, uint32_t crtcId, uint32_t bo_handle, uint32_t width, uint32_t height) = NULL;
 void *(*sym_drmModeGetResources)(int fd) = NULL;
 void (*sym_drmModeFreeResources)(drmModeResPtr ptr) = NULL;
 void *(*sym_drmModeGetConnector)(int fd, uint32_t connectorId) = NULL;
@@ -106,6 +107,7 @@ _ecore_drm2_link(void)
         SYM(drm_lib, drmModeGetCrtc);
         SYM(drm_lib, drmModeFreeCrtc);
         SYM(drm_lib, drmModeSetCrtc);
+        SYM(drm_lib, drmModeSetCursor);
         SYM(drm_lib, drmModeGetResources);
         SYM(drm_lib, drmModeFreeResources);
         SYM(drm_lib, drmModeGetConnector);

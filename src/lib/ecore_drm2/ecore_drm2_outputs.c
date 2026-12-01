@@ -1393,6 +1393,17 @@ err:
    return ret;
 }
 
+/* EFL never uses the hardware cursor plane, but KMS keeps whatever cursor the
+ * previous DRM master (e.g. the GDM greeter) left on the CRTC. Clear it so a
+ * stale pointer image does not stay on top of the compositor's canvas. */
+void
+_ecore_drm2_output_cursor_clear(Ecore_Drm2_Output *output)
+{
+   if ((output->fd < 0) || (!output->crtc_id)) return;
+   if (sym_drmModeSetCursor(output->fd, output->crtc_id, 0, 0, 0) < 0)
+     WRN("Failed to clear hardware cursor on Output %s: %m", output->name);
+}
+
 EAPI Eina_Bool
 ecore_drm2_output_mode_set(Ecore_Drm2_Output *output, Ecore_Drm2_Output_Mode *mode, int x, int y)
 {
@@ -1438,6 +1449,8 @@ ecore_drm2_output_mode_set(Ecore_Drm2_Output *output, Ecore_Drm2_Output_Mode *mo
                }
           }
      }
+
+   if (ret && mode) _ecore_drm2_output_cursor_clear(output);
 
    return ret;
 }
