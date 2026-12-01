@@ -887,20 +887,34 @@ ecore_drm2_device_prefer_shadow(Ecore_Drm2_Device *device)
      return EINA_FALSE;
 }
 
+/* Backport of upstream EFL fix: bits-per-pixel must be derived from the
+ * depth, not set equal to it. Kernels >= 7.0 reject 24bpp dumb buffers
+ * (EINVAL), which made every fb allocation fail and the evas drm engine spin
+ * forever in _outbuf_fb_assign(). */
+static int
+_depth_bpp_get(int depth)
+{
+   if (depth <= 8) return 8;
+   if (depth <= 16) return 16;
+   return 32;
+}
+
 EAPI void
 ecore_drm2_device_preferred_depth_get(Ecore_Drm2_Device *device, int *depth, int *bpp)
 {
    uint64_t caps;
-   int ret;
+   int d = 24;
 
    EINA_SAFETY_ON_NULL_RETURN(device);
 
-   ret = sym_drmGetCap(device->fd, DRM_CAP_DUMB_PREFERRED_DEPTH, &caps);
-   if (ret == 0)
-     {
-        if (depth) *depth = caps;
-        if (bpp) *bpp = caps;
-     }
+   /* DRM_CAP_DUMB_PREFERRED_DEPTH is a hint; drivers that leave it at zero
+    * answer the query successfully with 0. Only take it when it says something. */
+   if ((sym_drmGetCap(device->fd, DRM_CAP_DUMB_PREFERRED_DEPTH, &caps) == 0) &&
+       (caps > 0))
+     d = caps;
+
+   if (depth) *depth = d;
+   if (bpp) *bpp = _depth_bpp_get(d);
 }
 
 EAPI int
