@@ -366,10 +366,11 @@ _elput_input_init_end(void *data, Ecore_Thread *eth EINA_UNUSED)
    manager->input.thread = NULL;
    if (!manager->input.lib) return;
 
-   manager->input.hdlr =
-     ecore_main_fd_handler_add(libinput_get_fd(manager->input.lib),
-                               ECORE_FD_READ, _cb_input_dispatch,
-                               manager, NULL, NULL);
+   if (!manager->input.hdlr)
+     manager->input.hdlr =
+       ecore_main_fd_handler_add(libinput_get_fd(manager->input.lib),
+                                 ECORE_FD_READ, _cb_input_dispatch,
+                                 manager, NULL, NULL);
 
    if (manager->input.hdlr)
       _process_events(manager);
@@ -429,12 +430,13 @@ _elput_input_init_thread(void *data, Ecore_Thread *eth EINA_UNUSED)
 void
 _elput_input_enable(Elput_Manager *manager)
 {
+   if (!manager->input.lib) return;
    if (!manager->input.hdlr)
      {
         manager->input.hdlr =
           ecore_main_fd_handler_add(libinput_get_fd(manager->input.lib),
                                     ECORE_FD_READ, _cb_input_dispatch,
-                                    &manager->input, NULL, NULL);
+                                    manager, NULL, NULL);
      }
 
    if (manager->input.suspended)
