@@ -53,25 +53,28 @@ _cb_device_change(void *data, int type EINA_UNUSED, void *event)
         Ecore_Drm2_Output *output;
         Eina_Stringshare *name;
 
+        Eina_Bool calibrated = EINA_FALSE;
+
         name = elput_device_output_name_get(ev->device);
-        if (!name)
-          {
-             output = eina_list_data_get(device->outputs);
-             if (output)
-               ecore_drm2_device_calibrate(device,
-                                           output->w, output->h);
-          }
-        else
+        if (name)
           {
              EINA_LIST_FOREACH(device->outputs, l, output)
                {
-                  if (eina_streq(output->name, name))
+                  if (eina_streq(output->name, name) && (output->w > 0) && (output->h > 0))
                     {
                        ecore_drm2_device_calibrate(device,
                                                    output->w, output->h);
+                       calibrated = EINA_TRUE;
                        break;
                     }
                }
+          }
+        if (!calibrated)
+          {
+             output = eina_list_data_get(device->outputs);
+             if (output && (output->w > 0) && (output->h > 0))
+               ecore_drm2_device_calibrate(device,
+                                           output->w, output->h);
           }
      }
 
