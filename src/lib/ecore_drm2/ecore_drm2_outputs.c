@@ -1212,10 +1212,15 @@ ecore_drm2_output_crtc_get(Ecore_Drm2_Output *output)
 EAPI Ecore_Drm2_Fb *
 ecore_drm2_output_latest_fb_get(Ecore_Drm2_Output *output)
 {
+   Ecore_Drm2_Fb *fb;
+
    EINA_SAFETY_ON_NULL_RETURN_VAL(output, NULL);
-   if (output->pending.fb) return output->pending.fb;
-   if (output->current.fb) return output->current.fb;
-   return output->next.fb;
+   _ecore_drm2_flip_lock_take();
+   if (output->pending.fb) fb = output->pending.fb;
+   else if (output->current.fb) fb = output->current.fb;
+   else fb = output->next.fb;
+   _ecore_drm2_flip_lock_release();
+   return fb;
 }
 
 EAPI Eina_Bool
@@ -1254,6 +1259,7 @@ ecore_drm2_output_enabled_set(Ecore_Drm2_Output *output, Eina_Bool enabled)
      }
    else
      {
+        _ecore_drm2_flip_lock_take();
         if (_ecore_drm2_use_atomic)
           ecore_drm2_fb_flip(NULL, output);
 
@@ -1268,6 +1274,7 @@ ecore_drm2_output_enabled_set(Ecore_Drm2_Output *output, Eina_Bool enabled)
 
         if (output->pending.fb)
           _ecore_drm2_fb_buffer_release(output, &output->pending);
+        _ecore_drm2_flip_lock_release();
      }
 
    _output_event_send(output);
@@ -1785,11 +1792,15 @@ ecore_drm2_output_info_get(Ecore_Drm2_Output *output, int *x, int *y, int *w, in
 EAPI Eina_Bool
 ecore_drm2_output_pending_get(Ecore_Drm2_Output *output)
 {
+   Eina_Bool pending;
+
    EINA_SAFETY_ON_NULL_RETURN_VAL(output, EINA_FALSE);
 
-   if (output->pending.fb) return EINA_TRUE;
+   _ecore_drm2_flip_lock_take();
+   pending = !!output->pending.fb;
+   _ecore_drm2_flip_lock_release();
 
-   return EINA_FALSE;
+   return pending;
 }
 
 EAPI void
@@ -1831,8 +1842,13 @@ ecore_drm2_output_background_color_set(Ecore_Drm2_Output *output, uint64_t r, ui
    cstate = output->crtc_state;
    if (cstate->background.id)
      {
+        Eina_Bool ret;
+
+        _ecore_drm2_flip_lock_take();
         cstate->background.value = (a << 48 | b << 32 | g << 16 | r);
-        return _fb_atomic_flip_test(output);
+        ret = _fb_atomic_flip_test(output);
+        _ecore_drm2_flip_lock_release();
+        return ret;
      }
 
    return EINA_FALSE;

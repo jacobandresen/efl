@@ -1,8 +1,31 @@
 #include "ecore_drm2_private.h"
 
 #include <poll.h>
+#include <pthread.h>
 
 #define FLIP_TIMEOUT 1.0
+
+static Eina_Lock _ecore_drm2_flip_lock;
+static pthread_once_t _ecore_drm2_flip_lock_once = PTHREAD_ONCE_INIT;
+
+static void
+_ecore_drm2_flip_lock_init(void)
+{
+   eina_lock_recursive_new(&_ecore_drm2_flip_lock);
+}
+
+void
+_ecore_drm2_flip_lock_take(void)
+{
+   pthread_once(&_ecore_drm2_flip_lock_once, _ecore_drm2_flip_lock_init);
+   eina_lock_take(&_ecore_drm2_flip_lock);
+}
+
+void
+_ecore_drm2_flip_lock_release(void)
+{
+   eina_lock_release(&_ecore_drm2_flip_lock);
+}
 
 static Eina_Bool
 _fb2_create(Ecore_Drm2_Fb *fb)
@@ -246,11 +269,14 @@ _ecore_drm2_fb_buffer_release(Ecore_Drm2_Output *output EINA_UNUSED, Ecore_Drm2_
 {
    Ecore_Drm2_Fb *fb = s->fb;
 
-   if (fb->status_handler)
-     fb->status_handler(fb, ECORE_DRM2_FB_STATUS_RELEASE, fb->status_data);
+   if (fb)
+     {
+        if (fb->status_handler)
+          fb->status_handler(fb, ECORE_DRM2_FB_STATUS_RELEASE, fb->status_data);
 
-   _ecore_drm2_fb_deref(fb);
-   s->fb = NULL;
+        _ecore_drm2_fb_deref(fb);
+        s->fb = NULL;
+     }
    if (_ecore_drm2_use_atomic)
      {
         if (s->atomic_req)
@@ -272,10 +298,12 @@ EAPI Eina_Bool
 ecore_drm2_fb_flip_complete(Ecore_Drm2_Output *output)
 {
    Eina_Bool plane_scanout;
+   Eina_Bool ret;
    Ecore_Drm2_Fb *fb;
 
    EINA_SAFETY_ON_NULL_RETURN_VAL(output, EINA_FALSE);
 
+   _ecore_drm2_flip_lock_take();
    if (output->flip_timeout)
      {
         // XXX: output ref++
@@ -289,7 +317,9 @@ ecore_drm2_fb_flip_complete(Ecore_Drm2_Output *output)
    if (!output->pending.fb)
      {
         WRN("Flip event received with no flip pending");
-        return !!output->next.fb;
+        ret = !!output->next.fb;
+        _ecore_drm2_flip_lock_release();
+        return ret;
      }
    if (output->current.fb && (output->current.fb != output->pending.fb))
      _ecore_drm2_fb_buffer_release(output, &output->current);
@@ -337,7 +367,9 @@ ecore_drm2_fb_flip_complete(Ecore_Drm2_Output *output)
      _ecore_drm2_fb_deref(fb);
    output->fbs = NULL;
 
-   return !!output->next.fb;
+   ret = !!output->next.fb;
+   _ecore_drm2_flip_lock_release();
+   return ret;
 }
 
 Eina_Bool
@@ -501,8 +533,13 @@ _cb_flip_timeout(void *data)
    Ecore_Drm2_Output *output = data;
    Eina_Bool wait_for_event;
 
+   _ecore_drm2_flip_lock_take();
    output->flip_timeout = NULL;
-   if (!output->pending.fb) return EINA_FALSE;
+   if (!output->pending.fb)
+     {
+        _ecore_drm2_flip_lock_release();
+        return EINA_FALSE;
+     }
 
    ERR("flip event callback timout %0.2fsec - try again", FLIP_TIMEOUT);
    /* EBUSY means the kernel still owns the flip we are waiting for, and a
@@ -518,6 +555,7 @@ _cb_flip_timeout(void *data)
      }
    if (wait_for_event)
      output->flip_timeout = ecore_timer_add(FLIP_TIMEOUT, _cb_flip_timeout, output);
+   _ecore_drm2_flip_lock_release();
    return EINA_FALSE;
 }
 
@@ -694,7 +732,8 @@ ecore_drm2_fb_flip(Ecore_Drm2_Fb *fb, Ecore_Drm2_Output *output)
    EINA_SAFETY_ON_NULL_RETURN_VAL(output, -1);
    EINA_SAFETY_ON_NULL_RETURN_VAL(output->current_mode, -1);
 
-   if (!output->enabled) return -1;
+   _ecore_drm2_flip_lock_take();
+   if (!output->enabled) goto out;
 
    if (fb) _ecore_drm2_fb_ref(fb);
 
@@ -703,7 +742,8 @@ ecore_drm2_fb_flip(Ecore_Drm2_Fb *fb, Ecore_Drm2_Output *output)
         if (output->next.fb)
           _ecore_drm2_fb_buffer_release(output, &output->next);
         output->next.fb = fb;
-        return 0;
+        ret = 0;
+        goto out;
      }
    if (!fb)
      {
@@ -718,7 +758,7 @@ ecore_drm2_fb_flip(Ecore_Drm2_Fb *fb, Ecore_Drm2_Output *output)
      _ecore_drm2_fb_buffer_release(output, &output->next);
 
    /* If we don't have an fb to set by now, BAIL! */
-   if (!fb) return -1;
+   if (!fb) goto out;
 
    output->prep.fb = fb;
 
@@ -729,9 +769,18 @@ ecore_drm2_fb_flip(Ecore_Drm2_Fb *fb, Ecore_Drm2_Output *output)
 
    if (ret)
      {
-        if (output->prep.fb != output->current.fb)
+        if (output->prep.fb && (output->prep.fb != output->current.fb))
           _ecore_drm2_fb_buffer_release(output, &output->prep);
-        return ret;
+        else
+          {
+             output->prep.fb = NULL;
+             if (_ecore_drm2_use_atomic && output->prep.atomic_req)
+               {
+                  sym_drmModeAtomicFree(output->prep.atomic_req);
+                  output->prep.atomic_req = NULL;
+               }
+          }
+        goto out;
      }
    output->pending.fb = output->prep.fb;
    output->prep.fb = NULL;
@@ -742,29 +791,41 @@ ecore_drm2_fb_flip(Ecore_Drm2_Fb *fb, Ecore_Drm2_Output *output)
         output->prep.atomic_req = NULL;
      }
 
-   return 0;
+   ret = 0;
+out:
+   _ecore_drm2_flip_lock_release();
+   return ret;
 }
 
 EAPI Eina_Bool
 ecore_drm2_fb_busy_get(Ecore_Drm2_Fb *fb)
 {
+   Eina_Bool busy;
+
    EINA_SAFETY_ON_NULL_RETURN_VAL(fb, EINA_FALSE);
    EINA_SAFETY_ON_TRUE_RETURN_VAL(fb->dead, EINA_FALSE);
 
-   return !!(fb->ref - 1);
+   _ecore_drm2_flip_lock_take();
+   busy = !!(fb->ref - 1);
+   _ecore_drm2_flip_lock_release();
+   return busy;
 }
 
 EAPI Eina_Bool
 ecore_drm2_fb_release(Ecore_Drm2_Output *o, Eina_Bool panic)
 {
+   Eina_Bool ret = EINA_FALSE;
+
    EINA_SAFETY_ON_NULL_RETURN_VAL(o, EINA_FALSE);
 
+   _ecore_drm2_flip_lock_take();
    if (o->next.fb)
      {
         _ecore_drm2_fb_buffer_release(o, &o->next);
-        return EINA_TRUE;
+        ret = EINA_TRUE;
+        goto out;
      }
-   if (!panic) return EINA_FALSE;
+   if (!panic) goto out;
 
    /* This has been demoted to DBG from WRN because we
     * call this function to reclaim all buffers on a
@@ -777,16 +838,20 @@ ecore_drm2_fb_release(Ecore_Drm2_Output *o, Eina_Bool panic)
    if (o->current.fb)
      {
         _ecore_drm2_fb_buffer_release(o, &o->current);
-        return EINA_TRUE;
+        ret = EINA_TRUE;
+        goto out;
      }
 
    if (o->pending.fb)
      {
         _ecore_drm2_fb_buffer_release(o, &o->pending);
-        return EINA_TRUE;
+        ret = EINA_TRUE;
+        goto out;
      }
 
-   return EINA_FALSE;
+out:
+   _ecore_drm2_flip_lock_release();
+   return ret;
 }
 
 EAPI void *

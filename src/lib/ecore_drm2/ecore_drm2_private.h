@@ -309,6 +309,8 @@ void _ecore_drm2_fb_ref(Ecore_Drm2_Fb *);
 void _ecore_drm2_fb_deref(Ecore_Drm2_Fb *);
 void _ecore_drm2_output_cursor_clear(Ecore_Drm2_Output *output);
 void _ecore_drm2_fb_buffer_release(Ecore_Drm2_Output *output, Ecore_Drm2_Output_State *s);
+void _ecore_drm2_flip_lock_take(void);
+void _ecore_drm2_flip_lock_release(void);
 
 /* extern int (*sym_drmClose)(int fd); */
 extern int (*sym_drmWaitVBlank)(int fd, drmVBlank *vbl);

@@ -98,6 +98,7 @@ out:
    plane = calloc(1, sizeof(Ecore_Drm2_Plane));
    if (!plane) return NULL;
 
+   _ecore_drm2_flip_lock_take();
    pstate->in_use = EINA_TRUE;
    pstate->cid.value = output->crtc_id;
    pstate->fid.value = fb->id;
@@ -123,12 +124,14 @@ out:
      {
         output->planes = eina_list_remove(output->planes, plane);
         plane->state->in_use = EINA_FALSE;
+        _ecore_drm2_flip_lock_release();
         free(plane);
 
         return NULL;
      }
 
    _ecore_drm2_fb_ref(fb);
+   _ecore_drm2_flip_lock_release();
    DBG("FB %d assigned to Plane %d", fb->id, pstate->obj_id);
 
    if (fb->status_handler)
@@ -146,6 +149,7 @@ ecore_drm2_plane_release(Ecore_Drm2_Plane *plane)
    EINA_SAFETY_ON_NULL_RETURN(plane);
    EINA_SAFETY_ON_TRUE_RETURN(plane->dead);
 
+   _ecore_drm2_flip_lock_take();
    fb = plane->fb;
 
    plane->output->fbs =
@@ -154,6 +158,7 @@ ecore_drm2_plane_release(Ecore_Drm2_Plane *plane)
    plane->dead = EINA_TRUE;
    plane->state->in_use = EINA_FALSE;
    _fb_atomic_flip_test(plane->output);
+   _ecore_drm2_flip_lock_release();
 
    if (fb->status_handler)
      fb->status_handler(fb,
@@ -167,23 +172,27 @@ ecore_drm2_plane_destination_set(Ecore_Drm2_Plane *plane, int x, int y, int w, i
    EINA_SAFETY_ON_NULL_RETURN(plane);
    EINA_SAFETY_ON_TRUE_RETURN(plane->dead);
 
+   _ecore_drm2_flip_lock_take();
    plane->state->cx.value = x;
    plane->state->cy.value = y;
    plane->state->cw.value = w;
    plane->state->ch.value = h;
 
    _fb_atomic_flip_test(plane->output);
+   _ecore_drm2_flip_lock_release();
 }
 
 EAPI Eina_Bool
 ecore_drm2_plane_fb_set(Ecore_Drm2_Plane *plane, Ecore_Drm2_Fb *fb)
 {
    uint32_t fallback_id;
+   Eina_Bool ret = EINA_FALSE;
 
    EINA_SAFETY_ON_NULL_RETURN_VAL(plane, EINA_FALSE);
    EINA_SAFETY_ON_NULL_RETURN_VAL(fb, EINA_FALSE);
    EINA_SAFETY_ON_TRUE_RETURN_VAL(plane->dead, EINA_FALSE);
 
+   _ecore_drm2_flip_lock_take();
    fallback_id = plane->state->fid.value;
    plane->state->fid.value = fb->id;
 
@@ -201,8 +210,10 @@ ecore_drm2_plane_fb_set(Ecore_Drm2_Plane *plane, Ecore_Drm2_Fb *fb)
           eina_list_append(plane->output->fbs, plane->fb);
 
         plane->fb = fb;
-        return EINA_TRUE;
+        ret = EINA_TRUE;
      }
-   plane->state->fid.value = fallback_id;
-   return EINA_FALSE;
+   else
+     plane->state->fid.value = fallback_id;
+   _ecore_drm2_flip_lock_release();
+   return ret;
 }
