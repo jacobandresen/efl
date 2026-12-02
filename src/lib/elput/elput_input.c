@@ -67,13 +67,21 @@ _cb_open_restricted(const char *path, int flags, void *data)
         avail = select(p[0] + 1, &rfds, &wfds, &exfds, t);
         if (avail > 0)
           {
-             if (read(p[0], &fd, sizeof(int)) < 1)
+             ssize_t r;
+             do
+               r = read(p[0], &fd, sizeof(int));
+             while ((r < 0) && (errno == EINTR));
+             if (r < (ssize_t)sizeof(int))
                ret = -1;
              else
                ret = fd;
              break;
           }
-        if (avail < 0) break;
+        if (avail < 0)
+          {
+             if (errno == EINTR) continue;
+             break;
+          }
      }
    close(p[0]);
    return ret;
