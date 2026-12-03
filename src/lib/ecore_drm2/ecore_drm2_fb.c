@@ -290,8 +290,13 @@ _cb_mainloop_async_timer_del(void *data)
 {
    Ecore_Drm2_Output *output = data;
 
-   ecore_timer_del(output->flip_timeout);
-   output->flip_timeout = NULL;
+   _ecore_drm2_flip_lock_take();
+   if ((!output->pending.fb) && (output->flip_timeout))
+     {
+        ecore_timer_del(output->flip_timeout);
+        output->flip_timeout = NULL;
+     }
+   _ecore_drm2_flip_lock_release();
 }
 
 EAPI Eina_Bool
@@ -541,13 +546,17 @@ _cb_flip_timeout(void *data)
         return EINA_FALSE;
      }
 
-   ERR("flip event callback timout %0.2fsec - try again", FLIP_TIMEOUT);
    /* EBUSY means the kernel still owns the flip we are waiting for, and a
     * readable fd means its event is already there. Committing again in either
     * case would produce a second event for a single pending flip. */
    wait_for_event = _fb_flip_event_queued(output);
-   if (!wait_for_event)
+   if (wait_for_event)
      {
+        DBG("flip event already queued on fd %d; waiting for dispatch", output->fd);
+     }
+   else
+     {
+        WRN("flip event callback timeout %0.2fsec - try again", FLIP_TIMEOUT);
         if (_ecore_drm2_use_atomic)
           wait_for_event = (_fb_atomic_commit(output, 1) == -EBUSY);
         else
@@ -563,8 +572,16 @@ static void
 _cb_mainloop_async_timer_reset(void *data)
 {
    Ecore_Drm2_Output *output = data;
-   if (output->flip_timeout) ecore_timer_del(output->flip_timeout);
-   output->flip_timeout = ecore_timer_add(FLIP_TIMEOUT, _cb_flip_timeout, output);
+
+   _ecore_drm2_flip_lock_take();
+   if (output->flip_timeout)
+     {
+        ecore_timer_del(output->flip_timeout);
+        output->flip_timeout = NULL;
+     }
+   if (output->pending.fb)
+     output->flip_timeout = ecore_timer_add(FLIP_TIMEOUT, _cb_flip_timeout, output);
+   _ecore_drm2_flip_lock_release();
 }
 
 /* Returns 0, or the negative errno of the last failed commit. */
@@ -593,13 +610,19 @@ _fb_atomic_commit(Ecore_Drm2_Output *output, int tries)
           sym_drmModeAtomicCommit(output->fd, output->prep.atomic_req, flags,
                                   output);
         if (res == 0) break;
-        else ERR("DRM atomic commit failed - retry #%i", i + 1);
-        usleep(100);
+        if (res == -EBUSY)
+          WRN("DRM atomic commit busy - retry #%i", i + 1);
+        else
+          ERR("DRM atomic commit failed - retry #%i: %s", i + 1, strerror(-res));
+        if (i + 1 < tries) usleep(100);
      }
 
    if (res < 0)
      {
-        ERR("Failed Atomic Commit: %s", strerror(-res));
+        if (res == -EBUSY)
+          WRN("Atomic Commit busy: %s", strerror(-res));
+        else
+          ERR("Failed Atomic Commit: %s", strerror(-res));
         return res;
      }
    else
