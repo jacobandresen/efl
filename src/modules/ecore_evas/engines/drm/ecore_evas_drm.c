@@ -830,7 +830,7 @@ _drm_animator_unregister(Ecore_Evas *ee)
    edata->ticking = EINA_FALSE;
    if (edata->tick_job)
      {
-        ERR("Animator unregister before first tick");
+        DBG("Animator unregister before first tick");
         ecore_job_del(edata->tick_job);
         edata->tick_job = NULL;
      }
