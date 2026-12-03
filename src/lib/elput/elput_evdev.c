@@ -206,6 +206,8 @@ _keyboard_compose_init(Elput_Keyboard *kbd)
 {
    const char *locale;
 
+   if (!kbd->context) return;
+
    if (!(locale = getenv("LC_ALL")))
      if (!(locale = getenv("LC_CTYPE")))
        if (!(locale = getenv("LANG")))
@@ -1537,6 +1539,14 @@ _tablet_tool_axis(struct libinput_device *idev, struct libinput_event_tablet_too
 
    if (!num) return;
    ev = calloc(1, sizeof(Ecore_Event_Axis_Update));
+   if (!ev) return;
+
+   ev->axis = axis = calloc(num, sizeof(Ecore_Axis));
+   if (!axis)
+     {
+        free(ev);
+        return;
+     }
 
    ev->window = dev->seat->manager->window;
    ev->event_window = dev->seat->manager->window;
@@ -1545,7 +1555,6 @@ _tablet_tool_axis(struct libinput_device *idev, struct libinput_event_tablet_too
    ev->naxis = num;
    ev->dev = dev->evas_device;
    if (ev->dev) efl_ref(ev->dev);
-   ev->axis = axis = calloc(num, sizeof(Ecore_Axis));
    for (i = 0; i < num; i++)
      {
         axis[i].label = ax[i].label;
