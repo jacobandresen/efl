@@ -1066,8 +1066,18 @@ ecore_drm2_outputs_destroy(Ecore_Drm2_Device *device)
 
    EINA_SAFETY_ON_NULL_RETURN(device);
 
+   if (device->watch)
+     {
+        eeze_udev_watch_del(device->watch);
+        device->watch = NULL;
+     }
+
    EINA_LIST_FREE(device->outputs, output)
      _output_destroy(device, output);
+
+   free(device->crtcs);
+   device->crtcs = NULL;
+   device->num_crtcs = 0;
 }
 
 EAPI const Eina_List *

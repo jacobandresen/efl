@@ -592,8 +592,21 @@ err:
 static void
 _drm2_atomic_state_free(Ecore_Drm2_Atomic_State *state)
 {
-   free(state->plane_states);
-   free(state->conn_states);
+   int i;
+
+   if (!state) return;
+   if (state->plane_states)
+     {
+        for (i = 0; i < state->planes; i++)
+          free(state->plane_states[i].formats);
+        free(state->plane_states);
+     }
+   if (state->conn_states)
+     {
+        for (i = 0; i < state->conns; i++)
+          free(state->conn_states[i].edid.data);
+        free(state->conn_states);
+     }
    free(state->crtc_states);
    free(state);
 }
@@ -689,13 +702,20 @@ ecore_drm2_device_close(Ecore_Drm2_Device *device)
 {
    EINA_SAFETY_ON_NULL_RETURN(device);
 
+   if (device->watch)
+     {
+        eeze_udev_watch_del(device->watch);
+        device->watch = NULL;
+     }
    elput_input_shutdown(device->em);
    elput_manager_close(device->em, device->fd);
+   elput_manager_disconnect(device->em);
    if (_ecore_drm2_use_atomic)
      _drm2_atomic_state_free(device->state);
 
    ecore_event_handler_del(device->active_hdlr);
    ecore_event_handler_del(device->device_change_hdlr);
+   free(device->crtcs);
    eina_stringshare_del(device->path);
    free(device);
 }
