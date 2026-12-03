@@ -2424,7 +2424,7 @@ _edje_part_pixel_adjust(Edje *ed,
      {
         if (!ed->calc_only)
           {
-             params->final.w -= 1;
+             if (params->final.w > 0) params->final.w -= 1;
           }
         else
           {
@@ -2446,7 +2446,7 @@ _edje_part_pixel_adjust(Edje *ed,
      {
         if (!ed->calc_only)
           {
-             params->final.h -= 1;
+             if (params->final.h > 0) params->final.h -= 1;
           }
         else
           {
