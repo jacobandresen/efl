@@ -275,10 +275,7 @@ storage_setup(void)
 
    storage_devices = eeze_udev_find_by_type(EEZE_UDEV_TYPE_DRIVE_INTERNAL, NULL);
    if (!storage_devices)
-     {
-        ERR("No storage devices found! This is not supposed to happen!");
-        return EINA_FALSE;
-     }
+     INF("No internal ATA storage devices found");
 
    ll = eeze_udev_find_by_type(EEZE_UDEV_TYPE_DRIVE_REMOVABLE, NULL);
    EINA_LIST_FREE(ll, sys)
