@@ -1,9 +1,13 @@
 if get_option('systemd') == true
-  sys_dep = dependency('systemd', required: false)
-  if sys_dep.found()
-    sys_dir = sys_dep.get_variable(pkgconfig: 'systemduserunitdir')
-  else
+  if dir_prefix != '/usr'
     sys_dir = join_paths(dir_lib, 'systemd', 'user')
+  else
+    sys_dep = dependency('systemd', required: false)
+    if sys_dep.found()
+      sys_dir = sys_dep.get_variable(pkgconfig: 'systemduserunitdir')
+    else
+      sys_dir = join_paths(dir_lib, 'systemd', 'user')
+    endif
   endif
 
   ethumb_service_config = configuration_data()
