@@ -258,7 +258,7 @@ _logind_session_vt_get(const char *sid, unsigned int *vt)
      return (_elput_sd_session_get_vt(sid, vt) >= 0);
 
    ret = _elput_sd_session_get_tty(sid, &tty);
-   if (ret < 0) return ret;
+   if (ret < 0) return EINA_FALSE;
 
    ret = sscanf(tty, "tty%u", vt);
    free(tty);
@@ -313,6 +313,7 @@ _logind_session_object_path_get(Elput_Manager *em)
    eldbus_message_arguments_append(msg, "s", em->sid);
 
    reply = eldbus_proxy_send_and_block(proxy, msg, -1);
+   if (!reply) goto message_fail;
    if (eldbus_message_error_get(reply, &errname, &errmsg))
      {
         ERR("Eldbus Message Error: %s %s", errname, errmsg);
