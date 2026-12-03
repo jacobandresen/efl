@@ -370,6 +370,8 @@ _logind_dbus_setup(Elput_Manager *em)
    if (!proxy)
      {
         ERR("Could not get dbus proxy");
+        eldbus_proxy_unref(em->dbus.manager);
+        em->dbus.manager = NULL;
         goto proxy_err;
      }
    em->dbus.session = proxy;
@@ -382,8 +384,10 @@ _logind_dbus_setup(Elput_Manager *em)
 
 proxy_err:
    eldbus_object_unref(em->dbus.obj);
+   em->dbus.obj = NULL;
 obj_err:
    free(em->dbus.path);
+   em->dbus.path = NULL;
    return EINA_FALSE;
 }
 
@@ -403,6 +407,7 @@ _logind_control_take(Elput_Manager *em)
    eldbus_message_arguments_append(msg, "b", EINA_FALSE);
 
    reply = eldbus_proxy_send_and_block(em->dbus.session, msg, -1);
+   if (!reply) return EINA_FALSE;
    if (eldbus_message_error_get(reply, &errname, &errmsg))
      {
         ERR("Eldbus Message Error: %s %s", errname, errmsg);
@@ -452,6 +457,7 @@ _logind_pipe_write_fd(Elput_Manager *em, int fd)
 {
    int ret;
 
+   if (em->input.pipe < 0) return;
    while (1)
      {
         ret = write(em->input.pipe, &fd, sizeof(int));
@@ -536,7 +542,12 @@ _logind_device_take_async(Elput_Manager *em, int flags, uint32_t major, uint32_t
 
    em->input.current_pending =
      eldbus_proxy_send(em->dbus.session, msg, _logind_device_take_cb, em, -1);
-   if (!em->input.current_pending) CRIT("FAIL!");
+   if (!em->input.current_pending)
+     {
+        ERR("Failed to send TakeDevice request");
+        _logind_pipe_write_fd(em, fd);
+        return;
+     }
    eldbus_pending_data_set(em->input.current_pending, "major",
                            (uintptr_t*)(uintptr_t)major);
    eldbus_pending_data_set(em->input.current_pending, "minor",
@@ -563,6 +574,7 @@ _logind_device_take(Elput_Manager *em, uint32_t major, uint32_t minor)
    eldbus_message_arguments_append(msg, "uu", major, minor);
 
    reply = eldbus_proxy_send_and_block(em->dbus.session, msg, -1);
+   if (!reply) return -1;
    if (eldbus_message_error_get(reply, &errname, &errmsg))
      {
         ERR("Eldbus Message Error: %s %s", errname, errmsg);
@@ -635,6 +647,8 @@ _logind_connect(Elput_Manager **manager, const char *seat, unsigned int tty)
         free(s);
         goto seat_err;
      }
+   free(s);
+   s = NULL;
 
    if ((seat) && (_elput_sd_seat_can_tty(seat)))
      {
@@ -649,8 +663,6 @@ _logind_connect(Elput_Manager **manager, const char *seat, unsigned int tty)
              goto vt_err;
           }
      }
-
-   free(s);
 
    if (!_logind_dbus_open(&em->dbus.conn))
      {
@@ -683,6 +695,8 @@ _logind_connect(Elput_Manager **manager, const char *seat, unsigned int tty)
 actv_err:
    _logind_control_release(em);
 ctrl_err:
+   eldbus_proxy_unref(em->dbus.manager);
+   eldbus_proxy_unref(em->dbus.session);
    eldbus_object_unref(em->dbus.obj);
    free(em->dbus.path);
 dbus_err:
@@ -691,6 +705,7 @@ vt_err:
 seat_err:
    free(em->sid);
 session_err:
+   eina_stringshare_del(em->seat);
    free(em);
    return EINA_FALSE;
 }

@@ -75,6 +75,7 @@ typedef struct _Elput_Input
 
    Eina_List *seats;
    Ecore_Thread *thread;
+   Ecore_Thread *worker_thread;
    Eldbus_Pending *current_pending;
    int pipe;
    int pointer_w, pointer_h;

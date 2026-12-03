@@ -31,27 +31,35 @@ static int
 _cb_open_restricted(const char *path, int flags, void *data)
 {
    Elput_Manager *em = data;
+   Ecore_Thread *eth;
    int ret = -1;
    Elput_Async_Open *ao;
    int p[2];
 
-   if (!em->input.thread)
+   eth = em->input.worker_thread;
+   if (!eth)
      return em->interface->open(em, path, flags);
    if (!em->interface->open_async) return ret;
-   if (ecore_thread_check(em->input.thread)) return ret;
+   if (ecore_thread_check(eth)) return ret;
    ao = calloc(1, sizeof(Elput_Async_Open));
    if (!ao) return ret;
-   if (pipe2(p, O_CLOEXEC) < 0)
+   ao->path = strdup(path);
+   if (!ao->path)
      {
         free(ao);
         return ret;
      }
+   if (pipe2(p, O_CLOEXEC) < 0)
+     {
+        free(ao->path);
+        free(ao);
+        return ret;
+     }
    ao->manager = em;
-   ao->path = strdup(path);
    ao->flags = flags;
    em->input.pipe = p[1];
-   ecore_thread_feedback(em->input.thread, ao);
-   while (!ecore_thread_check(em->input.thread))
+   ecore_thread_feedback(eth, ao);
+   while (!ecore_thread_check(eth))
      {
         int avail, fd;
         fd_set rfds, wfds, exfds;
@@ -358,8 +366,12 @@ _elput_input_init_cancel(void *data, Ecore_Thread *eth EINA_UNUSED)
    if (manager->input.current_pending)
      {
         eldbus_pending_cancel(manager->input.current_pending);
+        manager->input.current_pending = NULL;
         if (manager->input.pipe >= 0)
-          close(manager->input.pipe);
+          {
+             close(manager->input.pipe);
+             manager->input.pipe = -1;
+          }
      }
    if (manager->del)
      elput_manager_disconnect(manager);
@@ -381,7 +393,10 @@ _elput_input_init_end(void *data, Ecore_Thread *eth EINA_UNUSED)
                                  manager, NULL, NULL);
 
    if (manager->input.hdlr)
-      _process_events(manager);
+     {
+        libinput_dispatch(manager->input.lib);
+        _process_events(manager);
+     }
    else
      {
         ERR("Could not create input fd handler");
@@ -410,12 +425,13 @@ _elput_input_init_notify(void *data EINA_UNUSED, Ecore_Thread *eth EINA_UNUSED, 
 }
 
 static void
-_elput_input_init_thread(void *data, Ecore_Thread *eth EINA_UNUSED)
+_elput_input_init_thread(void *data, Ecore_Thread *eth)
 {
    Elput_Manager *manager;
    struct udev *udev;
 
    manager = data;
+   manager->input.worker_thread = eth;
    udev = udev_new();
 
    manager->input.lib =
@@ -423,6 +439,8 @@ _elput_input_init_thread(void *data, Ecore_Thread *eth EINA_UNUSED)
    if (!manager->input.lib)
      {
         ERR("libinput could not create udev context");
+        if (udev) udev_unref(udev);
+        manager->input.worker_thread = NULL;
         return;
      }
    udev_unref(udev);
@@ -433,6 +451,7 @@ _elput_input_init_thread(void *data, Ecore_Thread *eth EINA_UNUSED)
         libinput_unref(manager->input.lib);
         manager->input.lib = NULL;
      }
+   manager->input.worker_thread = NULL;
 }
 
 void
@@ -475,6 +494,7 @@ elput_input_init(Elput_Manager *manager)
    EINA_SAFETY_ON_TRUE_RETURN_VAL(!!manager->input.hdlr, EINA_TRUE);
 
    memset(&manager->input, 0, sizeof(Elput_Input));
+   manager->input.pipe = -1;
    manager->input.thread =
      ecore_thread_feedback_run(_elput_input_init_thread,
                                _elput_input_init_notify,
@@ -491,14 +511,18 @@ elput_input_shutdown(Elput_Manager *manager)
 
    EINA_SAFETY_ON_NULL_RETURN(manager);
 
-   ecore_main_fd_handler_del(manager->input.hdlr);
+   if (manager->input.hdlr)
+     {
+        ecore_main_fd_handler_del(manager->input.hdlr);
+        manager->input.hdlr = NULL;
+     }
 
    EINA_LIST_FOREACH_SAFE(manager->input.seats, l, ll, seat)
      _udev_seat_destroy(seat);
 
    if (manager->input.thread)
      ecore_thread_cancel(manager->input.thread);
-   else
+   else if (manager->input.lib)
      {
         libinput_unref(manager->input.lib);
         manager->input.lib = NULL;
