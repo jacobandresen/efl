@@ -27,7 +27,8 @@ _output_debug(Ecore_Drm2_Output *output, const drmModeConnector *conn)
    Ecore_Drm2_Plane_State *pstate;
 
    DBG("Created New Output At %d,%d", output->x, output->y);
-   DBG("\tCrtc Pos: %d %d", output->ocrtc->x, output->ocrtc->y);
+   if (output->ocrtc)
+     DBG("\tCrtc Pos: %d %d", output->ocrtc->x, output->ocrtc->y);
    DBG("\tCrtc: %d", output->crtc_id);
    DBG("\tConn: %d", output->conn_id);
    DBG("\tName: %s", output->name);
@@ -100,7 +101,7 @@ _output_event_send(Ecore_Drm2_Output *output)
         ev->h = output->current_mode->height;
         ev->refresh = output->current_mode->refresh;
      }
-   else
+   else if (output->ocrtc)
      {
         ev->w = output->ocrtc->width;
         ev->h = output->ocrtc->height;
@@ -806,7 +807,8 @@ _output_create(Ecore_Drm2_Device *dev, const drmModeRes *res, const drmModeConne
 
    _output_backlight_init(output, conn->connector_type);
 
-   output->gamma = output->ocrtc->gamma_size;
+   if (output->ocrtc)
+     output->gamma = output->ocrtc->gamma_size;
 
    _output_modes_create(dev, output, conn);
 
@@ -861,19 +863,20 @@ _outputs_update(Ecore_Drm2_Device *dev)
    drmModeRes *res;
    drmModeConnector *conn;
    uint32_t *connected;
-   int i = 0, x = 0, y = 0;
+   int i = 0, x = 0, y = 0, count_connectors = 0;
 
    res = sym_drmModeGetResources(dev->fd);
    if (!res) return;
 
-   connected = calloc(res->count_connectors, sizeof(uint32_t));
+   count_connectors = res->count_connectors;
+   connected = calloc(count_connectors, sizeof(uint32_t));
    if (!connected)
      {
         sym_drmModeFreeResources(res);
         return;
      }
 
-   for (i = 0; i < res->count_connectors; i++)
+   for (i = 0; i < count_connectors; i++)
      {
         conn = sym_drmModeGetConnector(dev->fd, res->connectors[i]);
         if (!conn) continue;
@@ -888,7 +891,8 @@ _outputs_update(Ecore_Drm2_Device *dev)
                   Ecore_Drm2_Output *last;
 
                   last = eina_list_last_data_get(dev->outputs);
-                  if (last) x = last->x + last->current_mode->width;
+                  if (last && last->current_mode)
+                    x = last->x + last->current_mode->width;
                   else x = 0;
                }
              else
@@ -908,7 +912,7 @@ next:
      {
         Eina_Bool disconnected = EINA_TRUE;
 
-        for (i = 0; i < res->count_connectors; i++)
+        for (i = 0; i < count_connectors; i++)
           if (connected[i] == output->conn_id)
             {
                disconnected = EINA_FALSE;
@@ -978,7 +982,8 @@ _output_destroy(Ecore_Drm2_Device *dev EINA_UNUSED, Ecore_Drm2_Output *output)
 
    if (output->flip_timeout) ecore_timer_del(output->flip_timeout);
 
-   sym_drmModeFreeProperty(output->dpms);
+   if (output->ocrtc) sym_drmModeFreeCrtc(output->ocrtc);
+   if (output->dpms) sym_drmModeFreeProperty(output->dpms);
    free(output->edid.blob);
 
    free(output);
@@ -1109,8 +1114,9 @@ ecore_drm2_output_dpms_set(Ecore_Drm2_Output *output, int level)
    EINA_SAFETY_ON_NULL_RETURN(output);
    EINA_SAFETY_ON_TRUE_RETURN(!output->enabled);
 
-   sym_drmModeConnectorSetProperty(output->fd, output->conn_id,
-                                   output->dpms->prop_id, level);
+   if (output->dpms)
+     sym_drmModeConnectorSetProperty(output->fd, output->conn_id,
+                                     output->dpms->prop_id, level);
 
    if (level == 0) /* DPMS on */
      ecore_drm2_fb_flip(NULL, output);
@@ -1120,13 +1126,17 @@ EAPI char *
 ecore_drm2_output_edid_get(Ecore_Drm2_Output *output)
 {
    char *edid_str = NULL;
-   unsigned char *blob;
+   unsigned char *blob = NULL;
    unsigned char fallback_blob[128];
 
    EINA_SAFETY_ON_NULL_RETURN_VAL(output, NULL);
 
    if (_ecore_drm2_use_atomic)
-     blob = output->conn_state->edid.data;
+     {
+        if (output->conn_state && output->conn_state->edid.data &&
+            (output->conn_state->edid.len >= 128))
+          blob = output->conn_state->edid.data;
+     }
    else
      {
         EINA_SAFETY_ON_NULL_RETURN_VAL(output->edid.blob, NULL);
