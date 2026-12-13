@@ -1556,7 +1556,14 @@ ecore_ipc_client_data_process(Ecore_Ipc_Client *cl, void *data, int size, Eina_B
           }
         else
           {
-             buf = realloc(cl->buf, cl->buf_size + e->size);
+             if ((e->size < 0) || (cl->buf_size > INT_MAX - e->size))
+               {
+                  free(cl->buf);
+                  cl->buf = 0;
+                  cl->buf_size = 0;
+                  return ECORE_CALLBACK_CANCEL;
+               }
+             buf = realloc(cl->buf, (size_t)cl->buf_size + (size_t)e->size);
              if (!buf)
                {
                   free(cl->buf);
@@ -1565,7 +1572,7 @@ ecore_ipc_client_data_process(Ecore_Ipc_Client *cl, void *data, int size, Eina_B
                   return ECORE_CALLBACK_CANCEL;
                }
              cl->buf = buf;
-             memcpy(cl->buf + cl->buf_size, e->data, e->size);
+             memcpy(cl->buf + cl->buf_size, e->data, (size_t)e->size);
              cl->buf_size += e->size;
           }
         /* examine header */
@@ -1604,7 +1611,7 @@ ecore_ipc_client_data_process(Ecore_Ipc_Client *cl, void *data, int size, Eina_B
              CLDEC(5, size);
              if (msg.size < 0) msg.size = 0;
              /* there is enough data in the buffer for a full message */
-             if ((cl->buf_size - offset) >= (s + msg.size))
+             if (((int64_t)(cl->buf_size - offset)) >= ((int64_t)s + (int64_t)msg.size))
                {
                   Ecore_Ipc_Event_Client_Data *e2;
                   int max, max2;
@@ -1747,7 +1754,14 @@ ecore_ipc_server_data_process(Ecore_Ipc_Server *svr, void *data, int size, Eina_
           }
         else
           {
-             buf = realloc(svr->buf, svr->buf_size + e->size);
+             if ((e->size < 0) || (svr->buf_size > INT_MAX - e->size))
+               {
+                  free(svr->buf);
+                  svr->buf = 0;
+                  svr->buf_size = 0;
+                  return ECORE_CALLBACK_CANCEL;
+               }
+             buf = realloc(svr->buf, (size_t)svr->buf_size + (size_t)e->size);
              if (!buf)
                {
                   free(svr->buf);
@@ -1756,7 +1770,7 @@ ecore_ipc_server_data_process(Ecore_Ipc_Server *svr, void *data, int size, Eina_
                   return ECORE_CALLBACK_CANCEL;
                }
              svr->buf = buf;
-             memcpy(svr->buf + svr->buf_size, e->data, e->size);
+             memcpy(svr->buf + svr->buf_size, e->data, (size_t)e->size);
              svr->buf_size += e->size;
           }
         /* examine header */
@@ -1795,7 +1809,7 @@ ecore_ipc_server_data_process(Ecore_Ipc_Server *svr, void *data, int size, Eina_
              SVDEC(5, size);
              if (msg.size < 0) msg.size = 0;
              /* there is enough data in the buffer for a full message */
-             if ((svr->buf_size - offset) >= (s + msg.size))
+             if (((int64_t)(svr->buf_size - offset)) >= ((int64_t)s + (int64_t)msg.size))
                {
                   Ecore_Ipc_Event_Server_Data *e2;
                   int max;

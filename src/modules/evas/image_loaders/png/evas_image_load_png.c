@@ -640,6 +640,9 @@ evas_image_load_file_data_png(void *loader_data,
    volatile int region_set = 0;
    int image_w = 0, image_h = 0;
    volatile Eina_Bool r = EINA_FALSE;
+   unsigned char *volatile tmp_line = NULL;
+   unsigned short *volatile interp_buf = NULL;
+   unsigned char *volatile pixels2 = NULL;
 
    opts = loader->opts;
    f = loader->f;
@@ -753,17 +756,33 @@ evas_image_load_file_data_png(void *loader_data,
 
         if (passes == 1)
           {
-             int line_size = (image_w * pack_offset) - (region_x * pack_offset);
-             unsigned char *tmp_line = (unsigned char *) alloca(image_w * pack_offset);
-             //accumulate pixel color here.
-             unsigned short *interp_buf = (unsigned short *) alloca(line_size * sizeof(unsigned short));
+             size_t row_bytes, line_size;
              unsigned short *pbuf;
+
+             if ((region_x < 0) || (region_y < 0) ||
+                 (region_x >= image_w) || (region_y >= image_h) ||
+                 ((size_t)region_x + (size_t)w * (size_t)scale_ratio > (size_t)image_w) ||
+                 ((size_t)region_y + (size_t)h * (size_t)scale_ratio > (size_t)image_h))
+               {
+                  *error = EVAS_LOAD_ERROR_CORRUPT_FILE;
+                  goto close_file;
+               }
+             row_bytes = (size_t)image_w * pack_offset;
+             line_size = (size_t)(image_w - region_x) * pack_offset;
+             tmp_line = malloc(row_bytes);
+             //accumulate pixel color here.
+             interp_buf = calloc(line_size, sizeof(unsigned short));
+             if ((!tmp_line) || (!interp_buf))
+               {
+                  *error = EVAS_LOAD_ERROR_RESOURCE_ALLOCATION_FAILED;
+                  goto close_file;
+               }
 
              for (skip_row = 0; skip_row < region_y; skip_row++)
                png_read_row(epi.png_ptr, tmp_line, NULL);
 
              png_read_row(epi.png_ptr, tmp_line, NULL);
-             src_ptr = tmp_line + (region_x * pack_offset);
+             src_ptr = tmp_line + ((size_t)region_x * pack_offset);
 
              //The first pixel, of the first line
              for (k = 0; k < (int) pack_offset; k++)
@@ -796,20 +815,22 @@ evas_image_load_file_data_png(void *loader_data,
              //next lines
              for (i = 1; i < h; i++)
                {
+                  size_t lp;
+
                   memset(interp_buf, 0x00, line_size * sizeof(unsigned short));
 
                   //vertical interpolation.
                   for (j = 0; j < scale_ratio; j++)
                     {
                        png_read_row(epi.png_ptr, tmp_line, NULL);
-                       src_ptr = tmp_line + (region_x * pack_offset);
+                       src_ptr = tmp_line + ((size_t)region_x * pack_offset);
 
-                      for (p = 0; p < line_size; ++p)
-                         interp_buf[p] += src_ptr[p];
+                       for (lp = 0; lp < line_size; ++lp)
+                         interp_buf[lp] += src_ptr[lp];
                     }
 
-                  for (p = 0; p < line_size; ++p)
-                    interp_buf[p] /= scale_ratio;
+                  for (lp = 0; lp < line_size; ++lp)
+                    interp_buf[lp] /= scale_ratio;
 
                   pbuf = interp_buf;
 
@@ -843,18 +864,27 @@ evas_image_load_file_data_png(void *loader_data,
           {
              //TODO: Scale-down interpolation for multi-pass?
 
-             unsigned char *pixels2 = malloc(image_w * image_h * pack_offset);
+             if ((region_x < 0) || (region_y < 0) ||
+                 (region_x >= image_w) || (region_y >= image_h) ||
+                 ((size_t)region_x + (size_t)w * (size_t)scale_ratio > (size_t)image_w) ||
+                 ((size_t)region_y + (size_t)h * (size_t)scale_ratio > (size_t)image_h) ||
+                 IMG_TOO_BIG(image_w, image_h))
+               {
+                  *error = EVAS_LOAD_ERROR_CORRUPT_FILE;
+                  goto close_file;
+               }
+             pixels2 = malloc((size_t)image_w * (size_t)image_h * pack_offset);
 
              if (pixels2)
                {
                   for (p = 0; p < passes; p++)
                     {
                        for (i = 0; i < image_h; i++)
-                         png_read_row(epi.png_ptr, pixels2 + (i * image_w * pack_offset), NULL);
+                         png_read_row(epi.png_ptr, pixels2 + ((size_t)i * (size_t)image_w * pack_offset), NULL);
                     }
                   png_read_end(epi.png_ptr, epi.info_ptr);
 
-                  src_ptr = pixels2 + (region_y * image_w * pack_offset) + region_x * pack_offset;
+                  src_ptr = pixels2 + ((size_t)region_y * (size_t)image_w * pack_offset) + (size_t)region_x * pack_offset;
 
                   //general case: 4 bytes pixel.
                   if (pack_offset == sizeof(DATA32))
@@ -870,7 +900,7 @@ evas_image_load_file_data_png(void *loader_data,
                                  ++dst_ptr2;
                                  src_ptr2 += scale_ratio;
                               }
-                            src_ptr2 += scale_ratio * image_w;
+                            src_ptr2 += (size_t)scale_ratio * (size_t)image_w - (size_t)w * (size_t)scale_ratio;
                          }
                     }
                   else
@@ -882,13 +912,14 @@ evas_image_load_file_data_png(void *loader_data,
                             for (j = 0; j < w; j++)
                               {
                                  for (k = 0; k < (int)pack_offset; k++)
-                                   dst_ptr2[k] = src_ptr[k + scale_ratio * j * pack_offset];
+                                   dst_ptr2[k] = src_ptr[k + (size_t)scale_ratio * (size_t)j * pack_offset];
                                  dst_ptr2 += pack_offset;
                               }
-                            src_ptr += scale_ratio * image_w * pack_offset;
+                            src_ptr += (size_t)scale_ratio * (size_t)image_w * pack_offset;
                          }
                     }
                   free(pixels2);
+                  pixels2 = NULL;
                }
           }
      }
@@ -910,6 +941,9 @@ evas_image_load_file_data_png(void *loader_data,
    r = EINA_TRUE;
 
  close_file:
+   free(tmp_line);
+   free(interp_buf);
+   free(pixels2);
    if (epi.png_ptr) png_destroy_read_struct(&epi.png_ptr,
                                             epi.info_ptr ? &epi.info_ptr : NULL,
                                             NULL);

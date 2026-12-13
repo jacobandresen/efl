@@ -1854,8 +1854,10 @@ evas_image_load_file_xpm(Eina_File *f, Emile_Image_Property *prop, void *pixels,
                             if (load_data) root = eina_rbtree_inline_insert(root, EINA_RBTREE_GET(&cmap[j]), _cmap_cmp_node_cb, NULL);
                             for (slen = 0; slen < cpp; slen++)
                               {
-                                 /* fix the ascii of the  color string - if its < 32 - just limit to 32 */
-                                 if (cmap[j].str[slen] < 32) cmap[j].str[slen] = 0;
+                                 /* fix the ascii of the color string - clamp to valid lookup range [32, 127] */
+                                 if ((unsigned char)cmap[j].str[slen] < 32 ||
+                                     (unsigned char)cmap[j].str[slen] > 127)
+                                   cmap[j].str[slen] = 32;
                               }
                             cmap[j].r = -1;
                             cmap[j].transp = 0;
@@ -1864,11 +1866,14 @@ evas_image_load_file_xpm(Eina_File *f, Emile_Image_Property *prop, void *pixels,
                                  if (line[k] != ' ')
                                    {
                                       const char *tmp = strchr(&line[k], ' ');
-                                      slen = tmp ? tmp - &line[k]: 255;
+                                      int tok_len = tmp ? (int)(tmp - &line[k]) : (len - k);
 
-                                      strncpy(s, &line[k], slen);
+                                      slen = tok_len;
+                                      if (slen > (int)(sizeof(s) - 1))
+                                        slen = (int)(sizeof(s) - 1);
+                                      memcpy(s, &line[k], slen);
                                       s[slen] = 0;
-                                      k += slen;
+                                      k += tok_len;
                                       if (slen == 1 && *s == 'c') iscolor = 1;
                                       if ((slen == 1 && ((s[0] == 'm') || (s[0] == 's') || (s[0] == 'g') || (s[0] == 'c'))) ||
                                           (slen == 2 && (s[0] == 'g') && (s[1] == '4')) ||
@@ -1908,7 +1913,7 @@ evas_image_load_file_xpm(Eina_File *f, Emile_Image_Property *prop, void *pixels,
                                                        }
                                                   }
                                              }
-                                           strcpy(tok, s);
+                                           eina_strlcpy(tok, s, sizeof(tok));
                                            col[0] = 0;
                                         }
                                       else
@@ -1931,12 +1936,22 @@ evas_image_load_file_xpm(Eina_File *f, Emile_Image_Property *prop, void *pixels,
                             if (cpp == 1)
                               {
                                  for (i = 0; i < ncolors; i++)
-                                   lookup[(int)cmap[i].str[0] - 32][0] = i;
+                                   {
+                                      int idx0 = (int)(unsigned char)cmap[i].str[0] - 32;
+                                      if ((idx0 >= 0) && (idx0 < 96))
+                                        lookup[idx0][0] = i;
+                                   }
                               }
                             if (cpp == 2)
                               {
                                  for (i = 0; i < ncolors; i++)
-                                   lookup[(int)cmap[i].str[0] - 32][(int)cmap[i].str[1] - 32] = i;
+                                   {
+                                      int idx0 = (int)(unsigned char)cmap[i].str[0] - 32;
+                                      int idx1 = (int)(unsigned char)cmap[i].str[1] - 32;
+                                      if ((idx0 >= 0) && (idx0 < 96) &&
+                                          (idx1 >= 0) && (idx1 < 96))
+                                        lookup[idx0][idx1] = i;
+                                   }
                               }
                             context++;
                          }
@@ -1979,8 +1994,8 @@ evas_image_load_file_xpm(Eina_File *f, Emile_Image_Property *prop, void *pixels,
                                       ((i < 65536) && (ptr < end) && (line[i]));
                                       i++)
                                    {
-                                      lu1 = (int)line[i] - 32;
-                                      if (lu1 < 0) continue;
+                                      lu1 = (int)(unsigned char)line[i] - 32;
+                                      if ((lu1 < 0) || (lu1 >= 96)) continue;
                                       if (cmap[lookup[lu1][0]].transp)
                                         {
                                            r = (unsigned char)cmap[lookup[lu1][0]].r;
@@ -2007,8 +2022,8 @@ evas_image_load_file_xpm(Eina_File *f, Emile_Image_Property *prop, void *pixels,
                                       ((i < 65536) && (ptr < end) && (line[i]));
                                       i++)
                                    {
-                                      lu1 = (int)line[i] - 32;
-                                      if (lu1 < 0) continue;
+                                      lu1 = (int)(unsigned char)line[i] - 32;
+                                      if ((lu1 < 0) || (lu1 >= 96)) continue;
                                       r = (unsigned char)cmap[lookup[lu1][0]].r;
                                       g = (unsigned char)cmap[lookup[lu1][0]].g;
                                       b = (unsigned char)cmap[lookup[lu1][0]].b;
@@ -2023,14 +2038,14 @@ evas_image_load_file_xpm(Eina_File *f, Emile_Image_Property *prop, void *pixels,
                             if (transp)
                               {
                                  for (i = 0;
-                                      ((i < 65536) && (ptr < end) && (line[i]));
+                                      ((i < 65536) && (ptr < end) && (line[i]) && (line[i + 1]));
                                       i++)
                                    {
-                                      lu1 = (int)line[i] - 32;
+                                      lu1 = (int)(unsigned char)line[i] - 32;
                                       i++;
-                                      lu2 = (int)line[i] - 32;
-                                      if (lu1 < 0) continue;
-                                      if (lu2 < 0) continue;
+                                      lu2 = (int)(unsigned char)line[i] - 32;
+                                      if ((lu1 < 0) || (lu1 >= 96)) continue;
+                                      if ((lu2 < 0) || (lu2 >= 96)) continue;
                                       if (cmap[lookup[lu1][lu2]].transp)
                                         {
                                            r = (unsigned char)cmap[lookup[lu1][lu2]].r;
@@ -2054,14 +2069,14 @@ evas_image_load_file_xpm(Eina_File *f, Emile_Image_Property *prop, void *pixels,
                             else
                               {
                                  for (i = 0;
-                                      ((i < 65536) && (ptr < end) && (line[i]));
+                                      ((i < 65536) && (ptr < end) && (line[i]) && (line[i + 1]));
                                       i++)
                                    {
-                                      lu1 = (int)line[i] - 32;
+                                      lu1 = (int)(unsigned char)line[i] - 32;
                                       i++;
-                                      lu2 = (int)line[i] - 32;
-                                      if (lu1 < 0) continue;
-                                      if (lu2 < 0) continue;
+                                      lu2 = (int)(unsigned char)line[i] - 32;
+                                      if ((lu1 < 0) || (lu1 >= 96)) continue;
+                                      if ((lu2 < 0) || (lu2 >= 96)) continue;
                                       r = (unsigned char)cmap[lookup[lu1][lu2]].r;
                                       g = (unsigned char)cmap[lookup[lu1][lu2]].g;
                                       b = (unsigned char)cmap[lookup[lu1][lu2]].b;
@@ -2081,11 +2096,12 @@ evas_image_load_file_xpm(Eina_File *f, Emile_Image_Property *prop, void *pixels,
                                    {
                                       Eina_Rbtree *l;
 
-                                      for (j = 0; j < cpp; j++, i++)
+                                      for (j = 0; (j < cpp) && line[i]; j++, i++)
                                         {
                                            col[j] = line[i];
-                                           if (col[j] < 32) col[j] = 32;
+                                           if ((unsigned char)col[j] < 32) col[j] = 32;
                                         }
+                                      if (j < cpp) break;
                                       col[j] = 0;
                                       i--;
 
@@ -2115,8 +2131,9 @@ evas_image_load_file_xpm(Eina_File *f, Emile_Image_Property *prop, void *pixels,
                                    {
                                       Eina_Rbtree *l;
 
-                                      for (j = 0; j < cpp; j++, i++)
+                                      for (j = 0; (j < cpp) && line[i]; j++, i++)
                                         col[j] = line[i];
+                                      if (j < cpp) break;
                                       col[j] = 0;
                                       i--;
 
@@ -2156,9 +2173,10 @@ evas_image_load_file_xpm(Eina_File *f, Emile_Image_Property *prop, void *pixels,
           }
         if (i >= lsz)
           {
+             if (lsz > (16 * 1024 * 1024 - 256)) goto on_error;
              lsz += 256;
              tl = realloc(line, lsz);
-             if (!tl) break;
+             if (!tl) goto on_error;
              line = tl;
           }
         if (((ptr) && ((ptr - head) >= (w * h))) ||

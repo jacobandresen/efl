@@ -248,7 +248,9 @@ ecore_drm2_fb_dirty(Ecore_Drm2_Fb *fb, Eina_Rectangle *rects, unsigned int count
    unsigned int i = 0;
    int ret;
 
-   clip = alloca(count * sizeof(drmModeClip));
+   if ((count == 0) || (count > 65536)) return;
+   clip = calloc(count, sizeof(drmModeClip));
+   if (!clip) return;
    for (i = 0; i < count; i++)
      {
         clip[i].x1 = rects[i].x;
@@ -258,6 +260,7 @@ ecore_drm2_fb_dirty(Ecore_Drm2_Fb *fb, Eina_Rectangle *rects, unsigned int count
      }
 
    ret = sym_drmModeDirtyFB(fb->fd, fb->id, clip, count);
+   free(clip);
    if ((ret) && (ret == -EINVAL))
      WRN("Could not mark framebuffer as dirty: %m");
 #endif

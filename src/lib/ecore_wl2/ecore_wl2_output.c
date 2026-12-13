@@ -131,8 +131,7 @@ _ecore_wl2_output_find(Ecore_Wl2_Display *display, struct wl_output *op)
 EAPI int
 ecore_wl2_output_dpi_get(Ecore_Wl2_Output *output)
 {
-   int w, h, mw, mh, dpi;
-   double target;
+   double w, h, mw, mh, target, val;
 
    EINA_SAFETY_ON_NULL_RETURN_VAL(output, 75);
 
@@ -144,11 +143,15 @@ ecore_wl2_output_dpi_get(Ecore_Wl2_Output *output)
 
    w = output->geometry.w;
    h = output->geometry.h;
+   if ((w <= 0) || (h <= 0)) return 75;
 
-   target = (round((sqrt(mw * mw + mh * mh) / 25.4) * 10) / 10);
-   dpi = (round((sqrt(w * w + h * h) / target) * 10) / 10);
+   target = round((sqrt((mw * mw) + (mh * mh)) / 25.4) * 10.0) / 10.0;
+   if (target <= 0.0) return 75;
 
-   return dpi;
+   val = round((sqrt((w * w) + (h * h)) / target) * 10.0) / 10.0;
+   if ((val < 1.0) || (val > INT_MAX)) return 75;
+
+   return (int)val;
 }
 
 EAPI int

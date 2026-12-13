@@ -61,7 +61,7 @@ static Eina_Bool get_compressed_channels_length(PSD_Header *Head,
 static int
 read_ushort(const unsigned char *map, size_t length, size_t *position, unsigned short *ret)
 {
-   if (((*position) + 2) > length) return 0;
+   if (length < 2 || (*position) > length - 2) return 0;
    // FIXME: need to check order
    *ret = (map[(*position) + 0] << 8) | map[(*position) + 1];
    *position += 2;
@@ -71,7 +71,7 @@ read_ushort(const unsigned char *map, size_t length, size_t *position, unsigned 
 static int
 read_uint(const unsigned char *map, size_t length, size_t *position, unsigned int *ret)
 {
-   if (((*position) + 4) > length) return 0;
+   if (length < 4 || (*position) > length - 4) return 0;
    // FIXME: need to check order
    *ret = ARGB_JOIN(map[(*position) + 0], map[(*position) + 1], map[(*position) + 2], map[(*position) + 3]);
    *position += 4;
@@ -81,7 +81,7 @@ read_uint(const unsigned char *map, size_t length, size_t *position, unsigned in
 static int
 read_block(const unsigned char *map, size_t length, size_t *position, void *target, size_t size)
 {
-   if (((*position) + size) > length) return 0;
+   if (size > length || (*position) > length - size) return 0;
    memcpy(target, map + *position, size);
    *position += size;
    return 1;
@@ -123,7 +123,9 @@ is_psd(PSD_Header *header)
      return EINA_FALSE;
    if (header->channels < 1 || header->channels > 24)
      return EINA_FALSE;
-   if (header->height < 1 || header->width < 1)
+   if (header->height < 1 || header->width < 1 ||
+       header->width > IMG_MAX_SIZE || header->height > IMG_MAX_SIZE ||
+       IMG_TOO_BIG(header->width, header->height))
      return EINA_FALSE;
    if (header->depth != 1 && header->depth != 8 && header->depth != 16)
      return EINA_FALSE;
@@ -208,27 +210,28 @@ read_compressed_channel(const unsigned char *map, size_t length, size_t *positio
 
         if (headbyte >= 0)
           {
-             if (i + headbyte > size)
-               return READ_COMPRESSED_ERROR_FILE_CORRUPT;
-	     CHECK_RET(read_block(map, length, position, channel + i, headbyte + 1));
+             unsigned int run_len = (unsigned int)headbyte + 1;
 
-             i += headbyte + 1;
+             if (run_len > size - i)
+               return READ_COMPRESSED_ERROR_FILE_CORRUPT;
+             CHECK_RET(read_block(map, length, position, channel + i, run_len));
+
+             i += run_len;
           }
         else if (headbyte >= -127)
           {
+             unsigned int run_len = (unsigned int)(-headbyte) + 1;
              int run;
 
-	     CHECK_RET(read_block(map, length, position, &c, 1));
+             CHECK_RET(read_block(map, length, position, &c, 1));
 
              run = c;
-             /* if (run == -1) */
-	     /*   return READ_COMPRESSED_ERROR_FILE_READ_ERROR; */
 
-             if (i + (-headbyte + 1) > size)
+             if (run_len > size - i)
                return READ_COMPRESSED_ERROR_FILE_CORRUPT;
 
-             memset(channel + i, run, -headbyte + 1);
-             i += -headbyte + 1;
+             memset(channel + i, run, run_len);
+             i += run_len;
           }
      }
 
@@ -245,9 +248,11 @@ psd_get_data(PSD_Header *head,
 	     int *error)
 {
    unsigned int c, x, y, numchan, bps, bpc, bpp;
-   unsigned int pixels_count;
+   size_t pixels_count;
    unsigned char *channel = NULL;
    unsigned char *data = NULL;
+   unsigned short *rle_table = NULL;
+   unsigned int *chanlen = NULL;
 
    // Added 01-07-2009: This is needed to correctly load greyscale and
    //  paletted images.
@@ -263,12 +268,26 @@ psd_get_data(PSD_Header *head,
 
    bpp = head->channels;
    bpc = head->depth / 8;
-   pixels_count = head->width * head->height;
+   if ((bpc != 1 && bpc != 2) || (bpp < numchan) ||
+       (head->channel_num < head->channels) ||
+       (head->width == 0) || (head->height == 0) ||
+       IMG_TOO_BIG(head->width, head->height))
+     {
+        *error = EVAS_LOAD_ERROR_CORRUPT_FILE;
+        return EINA_FALSE;
+     }
 
-   data = malloc(sizeof (unsigned char) * pixels_count * bpp);
+   pixels_count = (size_t)head->width * (size_t)head->height;
+   if (pixels_count > SIZE_MAX / ((size_t)bpp * (size_t)bpc))
+     {
+        *error = EVAS_LOAD_ERROR_RESOURCE_ALLOCATION_FAILED;
+        return EINA_FALSE;
+     }
+
+   data = calloc(pixels_count, (size_t)bpp * (size_t)bpc);
    if (!data) return EINA_FALSE;
 
-   channel = malloc(sizeof (unsigned char) * pixels_count * bpc);
+   channel = malloc(pixels_count * (size_t)bpc);
    if (!channel)
      {
         free(data);
@@ -289,9 +308,7 @@ psd_get_data(PSD_Header *head,
 #define CHECK_RET(Call)                         \
    if (!Call)                                   \
      {						\
-        free(data);				\
-        free(channel);				\
-        return EINA_FALSE;			\
+        goto file_read_error;			\
      }
 
    if (!compressed)
@@ -315,22 +332,30 @@ psd_get_data(PSD_Header *head,
 
              // Accumulate any remaining channels into a single alpha channel
              //@TODO: This needs to be changed for greyscale images.
-             for (; c < head->channels; c++)
+             if (head->channels >= 4)
                {
-                  unsigned char *tmp = channel;
-
-                  CHECK_RET(read_block(map, length, position, channel, pixels_count));
-
                   for (y = 0; y < head->height * bps; y += bps)
                     {
-                       for (x = 0; x < bps; x += bpp, tmp++)
+                       for (x = 0; x < bps; x += bpp)
+                         data[y + x + 3] = 255;
+                    }
+                  for (; c < head->channels; c++)
+                    {
+                       unsigned char *tmp = channel;
+
+                       CHECK_RET(read_block(map, length, position, channel, pixels_count));
+
+                       for (y = 0; y < head->height * bps; y += bps)
                          {
-                            unsigned short newval;
+                            for (x = 0; x < bps; x += bpp, tmp++)
+                              {
+                                 unsigned short newval;
 
-                            // previous formula was : (old / 255 * new / 255) * 255
-                            newval = (*tmp) * data[y + x + 3];
+                                 // previous formula was : (old / 255 * new / 255) * 255
+                                 newval = (*tmp) * data[y + x + 3];
 
-                            data[y + x + 3] = newval >> 8;
+                                 data[y + x + 3] = newval >> 8;
+                              }
                          }
                     }
                }
@@ -359,21 +384,29 @@ psd_get_data(PSD_Header *head,
 
              // Accumulate any remaining channels into a single alpha channel
              //@TODO: This needs to be changed for greyscale images.
-             for (; c < head->channels; c++)
+             if (head->channels >= 4)
                {
-		  unsigned short *shortptr = (unsigned short*) channel;
-
-		  CHECK_RET(read_block(map, length, position, channel, pixels_count * 2));
-
-		  for (y = 0; y < head->height * bps2; y += bps2)
+                  for (y = 0; y < head->height * bps2; y += bps2)
                     {
-                       for (x = 0; x < (unsigned int)bps2; x += bpp, shortptr++)
+                       for (x = 0; x < (unsigned int)bps2; x += bpp)
+                         ((unsigned short*)data)[y + x + 3] = 65535;
+                    }
+                  for (; c < head->channels; c++)
+                    {
+                       unsigned short *shortptr = (unsigned short*) channel;
+
+                       CHECK_RET(read_block(map, length, position, channel, pixels_count * 2));
+
+                       for (y = 0; y < head->height * bps2; y += bps2)
                          {
-                            unsigned int newval;
+                            for (x = 0; x < (unsigned int)bps2; x += bpp, shortptr++)
+                              {
+                                 unsigned int newval;
 
-                            newval = *shortptr * ((unsigned short*)data)[y + x + 3];
+                                 newval = *shortptr * ((unsigned short*)data)[y + x + 3];
 
-                            ((unsigned short*)data)[y + x + 3] = newval >> 16;
+                                 ((unsigned short*)data)[y + x + 3] = newval >> 16;
+                              }
                          }
                     }
                }
@@ -381,11 +414,19 @@ psd_get_data(PSD_Header *head,
      }
    else
      {
-        unsigned short *rle_table;
-	unsigned int *chanlen;
+        size_t rle_entries;
 
-	rle_table = alloca(head->height * head->channel_num * sizeof (unsigned short));
-	chanlen = alloca(head->channel_num * sizeof (unsigned int));
+        if (head->channel_num == 0 ||
+            (size_t)head->height > SIZE_MAX / (size_t)head->channel_num)
+          goto file_corrupt;
+        rle_entries = (size_t)head->height * (size_t)head->channel_num;
+        rle_table = calloc(rle_entries, sizeof(unsigned short));
+        chanlen = calloc(head->channel_num, sizeof(unsigned int));
+        if ((!rle_table) || (!chanlen))
+          {
+             *error = EVAS_LOAD_ERROR_RESOURCE_ALLOCATION_FAILED;
+             goto file_read_error;
+          }
         if (!get_compressed_channels_length(head, map, length, position, rle_table, chanlen))
 	  goto file_read_error;
 
@@ -481,6 +522,8 @@ psd_get_data(PSD_Header *head,
         goto file_read_error;
      }
 
+   free(rle_table);
+   free(chanlen);
    free(channel);
    free(data);
    return EINA_TRUE;
@@ -491,6 +534,8 @@ psd_get_data(PSD_Header *head,
    *error = EVAS_LOAD_ERROR_CORRUPT_FILE;
 
  file_read_error:
+   free(rle_table);
+   free(chanlen);
    free(channel);
    free(data);
 
@@ -504,51 +549,48 @@ get_single_channel(PSD_Header *head,
 		   unsigned char *buffer,
 		   Eina_Bool compressed)
 {
-   unsigned int i, bpc;
+   size_t i, buf_size;
+   unsigned int bpc;
    signed char headbyte;
-   int c;
-   int pixels_count;
+   unsigned char c = 0;
+   size_t pixels_count;
 
    bpc = (head->depth / 8);
-   pixels_count = head->width * head->height;
+   if (bpc != 1 && bpc != 2) return EINA_FALSE;
+   pixels_count = (size_t)head->width * (size_t)head->height;
+   buf_size = pixels_count * bpc;
 
 #define CHECK_RET(Call)                  \
    if (!Call) return EINA_FALSE;
 
    if (!compressed)
      {
-        if (bpc == 1)
-          {
-             CHECK_RET(read_block(map, length, position, buffer, pixels_count));
-          }
-        else
-          {  // Bpc == 2
-             CHECK_RET(read_block(map, length, position, buffer, pixels_count * 2));
-          }
+        CHECK_RET(read_block(map, length, position, buffer, buf_size));
      }
    else
      {
-        for (i = 0; i < (unsigned int)pixels_count; )
+        for (i = 0; i < buf_size; )
           {
              CHECK_RET(read_block(map, length, position, &headbyte, 1));
 
              if (headbyte >= 0)
                {  //  && HeadByte <= 127
-                  CHECK_RET(read_block(map, length, position, buffer + i, headbyte + 1));
+                  size_t run_len = (size_t)headbyte + 1;
 
-                  i += headbyte + 1;
+                  if (run_len > buf_size - i) return EINA_FALSE;
+                  CHECK_RET(read_block(map, length, position, buffer + i, run_len));
+
+                  i += run_len;
                }
-             if (headbyte >= -127 && headbyte <= -1)
+             else if (headbyte >= -127)
                {
-                  int run;
+                  size_t run_len = (size_t)(-headbyte) + 1;
 
                   CHECK_RET(read_block(map, length, position, &c, 1));
 
-                  run = c;
-                  if (run == -1) return EINA_FALSE;
-
-                  memset(buffer + i, run, -headbyte + 1);
-                  i += -headbyte + 1;
+                  if (run_len > buf_size - i) return EINA_FALSE;
+                  memset(buffer + i, c, run_len);
+                  i += run_len;
                }
           }
      }
@@ -571,17 +613,17 @@ read_psd_grey(void *pixels, PSD_Header *head, const unsigned char *map, size_t l
 
    CHECK_RET(read_uint(map, length, position, &color_mode));
    // Skip over the 'color mode data section'
+   if (color_mode >= length - (*position)) return EINA_FALSE;
    *position += color_mode;
-   if ((*position) >= length) return EINA_FALSE;
 
    CHECK_RET(read_uint(map, length, position, &resource_size));
    // Read the 'image resources section'
+   if (resource_size >= length - (*position)) return EINA_FALSE;
    *position += resource_size;
-   if ((*position) >= length) return EINA_FALSE;
 
    CHECK_RET(read_uint(map, length, position, &misc_info));
+   if (misc_info >= length - (*position)) return EINA_FALSE;
    *position += misc_info;
-   if ((*position) >= length) return EINA_FALSE;
 
    CHECK_RET(read_ushort(map, length, position, &compressed));
    if (compressed != 0) compressed = EINA_TRUE;
@@ -633,17 +675,17 @@ read_psd_indexed(void *pixels, PSD_Header *head, const unsigned char *map, size_
      goto cleanup_error;
    */
    // Skip over the 'color mode data section'
+   if (color_mode >= length - (*position)) return EINA_FALSE;
    *position += color_mode;
-   if ((*position) >= length) return EINA_FALSE;
 
    // Read the 'image resources section'
    CHECK_RET(read_uint(map, length, position, &resource_size));
+   if (resource_size >= length - (*position)) return EINA_FALSE;
    *position += resource_size;
-   if ((*position) >= length) return EINA_FALSE;
 
    CHECK_RET(read_uint(map, length, position, &misc_info));
+   if (misc_info >= length - (*position)) return EINA_FALSE;
    *position += misc_info;
-   if ((*position) >= length) return EINA_FALSE;
 
    CHECK_RET(read_ushort(map, length, position, &compressed));
    if (compressed != 0) compressed = EINA_TRUE;
@@ -673,17 +715,17 @@ read_psd_rgb(void *pixels, PSD_Header *head, const unsigned char *map, size_t le
 
    CHECK_RET(read_uint(map, length, position, &color_mode));
    // Skip over the 'color mode data section'
+   if (color_mode >= length - (*position)) return EINA_FALSE;
    *position += color_mode;
-   if ((*position) >= length) return EINA_FALSE;
 
    // Read the 'image resources section'
    CHECK_RET(read_uint(map, length, position, &resource_size));
+   if (resource_size >= length - (*position)) return EINA_FALSE;
    *position += resource_size;
-   if ((*position) >= length) return EINA_FALSE;
 
    CHECK_RET(read_uint(map, length, position, &misc_info));
+   if (misc_info >= length - (*position)) return EINA_FALSE;
    *position += misc_info;
-   if ((*position) >= length) return EINA_FALSE;
 
    CHECK_RET(read_ushort(map, length, position, &compressed));
    if (compressed != 0) compressed = EINA_TRUE;
@@ -711,7 +753,8 @@ read_psd_rgb(void *pixels, PSD_Header *head, const unsigned char *map, size_t le
 static Eina_Bool
 read_psd_cmyk(Emile_Image_Property *prop, void *pixels, PSD_Header *head, const unsigned char *map, size_t length, size_t *position, int *error)
 {
-   unsigned int color_mode, resource_size, misc_info, size, j, data_size;
+   unsigned int color_mode, resource_size, misc_info;
+   size_t size, j, data_size;
    unsigned short compressed;
    unsigned int format, type;
    unsigned char *kchannel = NULL;
@@ -724,17 +767,17 @@ read_psd_cmyk(Emile_Image_Property *prop, void *pixels, PSD_Header *head, const 
 
    CHECK_RET(read_uint(map, length, position, &color_mode));
    // Skip over the 'color mode data section'
+   if (color_mode >= length - (*position)) return EINA_FALSE;
    *position += color_mode;
-   if ((*position) >= length) return EINA_FALSE;
 
    CHECK_RET(read_uint(map, length, position, &resource_size));
    // Read the 'image resources section'
+   if (resource_size >= length - (*position)) return EINA_FALSE;
    *position += resource_size;
-   if ((*position) >= length) return EINA_FALSE;
 
    CHECK_RET(read_uint(map, length, position, &misc_info));
+   if (misc_info >= length - (*position)) return EINA_FALSE;
    *position += misc_info;
-   if ((*position) >= length) return EINA_FALSE;
 
    CHECK_RET(read_ushort(map, length, position, &compressed));
    if (compressed != 0) compressed = EINA_TRUE;
@@ -761,9 +804,6 @@ read_psd_cmyk(Emile_Image_Property *prop, void *pixels, PSD_Header *head, const 
       case 8:
          type = 1;
          break;
-      case 16:
-         type = 2;
-         break;
       default:
          *error = EVAS_LOAD_ERROR_UNKNOWN_FORMAT;
          return EINA_FALSE;
@@ -772,36 +812,32 @@ read_psd_cmyk(Emile_Image_Property *prop, void *pixels, PSD_Header *head, const 
    if (!psd_get_data(head, map, length, position, pixels, compressed, error))
      goto cleanup_error;
 
-   size = type * prop->w * prop->h;
+   size = (size_t)type * (size_t)prop->w * (size_t)prop->h;
    kchannel = malloc(size);
    if (kchannel == NULL)
      goto cleanup_error;
    if (!get_single_channel(head, map, length, position, kchannel, compressed))
      goto cleanup_error;
 
-   data_size = head->channels * type * prop->w * prop->h;
+   data_size = (size_t)prop->w * (size_t)prop->h;
    if (format == 0x1907)
      {
         unsigned char *tmp = pixels;
-        const unsigned char *limit = tmp + data_size;
 
-        for (j = 0; tmp < limit; tmp++, j++)
+        for (j = 0; j < data_size; tmp += 4, j++)
           {
-             int k;
-
-             for (k = 0; k < 3; k++)
-               *tmp = (*tmp * kchannel[j]) >> 8;
-
-             // FIXME: tmp[i+3] = 255;
+             tmp[0] = (tmp[0] * kchannel[j]) >> 8;
+             tmp[1] = (tmp[1] * kchannel[j]) >> 8;
+             tmp[2] = (tmp[2] * kchannel[j]) >> 8;
+             tmp[3] = 255;
           }
      }
    else
      {  // RGBA
         unsigned char *tmp = pixels;
-        const unsigned char *limit = tmp + data_size;
 
         // The KChannel array really holds the alpha channel on this one.
-        for (j = 0; tmp < limit; tmp += 4, j++)
+        for (j = 0; j < data_size; tmp += 4, j++)
           {
              tmp[0] = (tmp[0] * tmp[3]) >> 8;
              tmp[1] = (tmp[1] * tmp[3]) >> 8;

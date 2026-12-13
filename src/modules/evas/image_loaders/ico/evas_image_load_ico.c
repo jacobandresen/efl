@@ -358,9 +358,10 @@ evas_image_load_file_data_ico(void *loader_data,
       bpp = 0, pdelta, search = -1, have_choice = 0,
       stride, pstride, j, right_way_up = 0, diff_size = 0, cols2, icount;
    unsigned int bmoffset, bmsize, bitcount, fsize,
-      *pal, *surface, *pix, none_zero_alpha = 0;
+      *surface, *pix, none_zero_alpha = 0;
+   unsigned int pal[256];
    unsigned short reserved, type, count;
-   unsigned char *maskbuf, *pixbuf, *p;
+   unsigned char *maskbuf = NULL, *pixbuf = NULL, *p;
    struct {
       int pdelta;
       int w, h;
@@ -588,6 +589,9 @@ evas_image_load_file_data_ico(void *loader_data,
                  "  May be expanded or cropped.",
                  eina_file_filename_get(f), prop->w, prop->h, w, h);
           }
+        if ((w <= 0) || (h <= 0) ||
+            (w > (int)prop->w) || (h > (int)prop->h))
+          goto close_file;
         if (!read_ushort(map, fsize, &position, &word)) goto close_file; // planes
         //planes2 = word;
         if (!read_ushort(map, fsize, &position, &word)) goto close_file; // bitcount
@@ -618,7 +622,7 @@ evas_image_load_file_data_ico(void *loader_data,
         else cols = 0;
         if (bitcount > 8) cols = 0;
 
-        pal = alloca(256 * 4);
+        memset(pal, 0, sizeof(pal));
         for (i = 0; i < cols; i++)
           {
              unsigned char a, r, g, b;
@@ -631,15 +635,20 @@ evas_image_load_file_data_ico(void *loader_data,
              pal[i] = ARGB_JOIN(a, r, g, b);
           }
         stride = ((w + 31) / 32);
-        maskbuf = alloca(stride * h);
-        pixbuf = alloca(stride * 32 * 4); // more than enough
+        maskbuf = calloc(1, (size_t)stride * 4 * (size_t)h);
+        pixbuf = calloc(1, (size_t)stride * 32 * 4); // more than enough
+        if ((!maskbuf) || (!pixbuf))
+          {
+             *error = EVAS_LOAD_ERROR_RESOURCE_ALLOCATION_FAILED;
+             goto close_file;
+          }
         if (bitcount == 1)
           {
              pstride = stride * 4;
              for (i = 0; i < h; i++)
                {
-                  pix = surface + (i * w);
-                  if (!right_way_up) pix = surface + ((h - 1 - i) * w);
+                  pix = surface + (i * prop->w);
+                  if (!right_way_up) pix = surface + ((h - 1 - i) * prop->w);
                   if (!read_mem(map, fsize, &position, pixbuf, pstride)) goto close_file;
                   p = pixbuf;
                   if (i >= h) continue;
@@ -667,8 +676,8 @@ evas_image_load_file_data_ico(void *loader_data,
              pstride = ((w + 7) / 8) * 4;
              for (i = 0; i < h; i++)
                {
-                  pix = surface + (i * w);
-                  if (!right_way_up) pix = surface + ((h - 1 - i) * w);
+                  pix = surface + (i * prop->w);
+                  if (!right_way_up) pix = surface + ((h - 1 - i) * prop->w);
                   if (!read_mem(map, fsize, &position, pixbuf, pstride)) goto close_file;
                   p = pixbuf;
                   if (i >= h) continue;
@@ -693,8 +702,8 @@ evas_image_load_file_data_ico(void *loader_data,
              pstride = ((w + 3) / 4) * 4;
              for (i = 0; i < h; i++)
                {
-                  pix = surface + (i * w);
-                  if (!right_way_up) pix = surface + ((h - 1 - i) * w);
+                  pix = surface + (i * prop->w);
+                  if (!right_way_up) pix = surface + ((h - 1 - i) * prop->w);
                   if (!read_mem(map, fsize, &position, pixbuf, pstride)) goto close_file;
                   p = pixbuf;
                   if (i >= h) continue;
@@ -712,8 +721,8 @@ evas_image_load_file_data_ico(void *loader_data,
              pstride = w * 3;
              for (i = 0; i < h; i++)
                {
-                  pix = surface + (i * w);
-                  if (!right_way_up) pix = surface + ((h - 1 - i) * w);
+                  pix = surface + (i * prop->w);
+                  if (!right_way_up) pix = surface + ((h - 1 - i) * prop->w);
                   if (!read_mem(map, fsize, &position, pixbuf, pstride)) goto close_file;
                   p = pixbuf;
                   if (i >= h) continue;
@@ -735,8 +744,8 @@ evas_image_load_file_data_ico(void *loader_data,
              pstride = w * 4;
              for (i = 0; i < h; i++)
                {
-                  pix = surface + (i * w);
-                  if (!right_way_up) pix = surface + ((h - 1 - i) * w);
+                  pix = surface + (i * prop->w);
+                  if (!right_way_up) pix = surface + ((h - 1 - i) * prop->w);
                   if (!read_mem(map, fsize, &position, pixbuf, pstride)) goto close_file;
                   p = pixbuf;
                   if (i >= h) continue;
@@ -762,8 +771,8 @@ evas_image_load_file_data_ico(void *loader_data,
                {
                   unsigned char *m;
 
-                  pix = surface + (i * w);
-                  if (!right_way_up) pix = surface + ((h - 1 - i) * w);
+                  pix = surface + (i * prop->w);
+                  if (!right_way_up) pix = surface + ((h - 1 - i) * prop->w);
                   m = maskbuf + (stride * i * 4);
                   if (i >= h) continue;
                   for (j = 0; j < w; j++)
@@ -785,6 +794,8 @@ evas_image_load_file_data_ico(void *loader_data,
    res = EINA_TRUE;
 
  close_file:
+   free(maskbuf);
+   free(pixbuf);
    if (map) eina_file_map_free(f, map);
 
    return res;

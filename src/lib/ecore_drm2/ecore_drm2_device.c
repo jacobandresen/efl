@@ -747,7 +747,7 @@ ecore_drm2_device_cursor_size_get(Ecore_Drm2_Device *device, int *width, int *he
      {
         *width = 64;
         ret = sym_drmGetCap(device->fd, DRM_CAP_CURSOR_WIDTH, &caps);
-        if (ret == 0)
+        if ((ret == 0) && (caps > 0) && (caps <= INT_MAX))
           {
              device->cursor.width = caps;
              *width = caps;
@@ -757,7 +757,7 @@ ecore_drm2_device_cursor_size_get(Ecore_Drm2_Device *device, int *width, int *he
      {
         *height = 64;
         ret = sym_drmGetCap(device->fd, DRM_CAP_CURSOR_HEIGHT, &caps);
-        if (ret == 0)
+        if ((ret == 0) && (caps > 0) && (caps <= INT_MAX))
           {
              device->cursor.height = caps;
              *height = caps;

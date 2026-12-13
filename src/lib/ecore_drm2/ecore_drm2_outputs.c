@@ -174,7 +174,8 @@ _output_edid_parse(Ecore_Drm2_Output *output, const uint8_t *data, size_t len)
    serial += (uint32_t) data[EDID_OFFSET_SERIAL + 2] * 0x10000;
    serial += (uint32_t) data[EDID_OFFSET_SERIAL + 3] * 0x1000000;
    if (serial > 0)
-     sprintf(output->edid.serial, "%lu", (unsigned long)serial);
+     snprintf(output->edid.serial, sizeof(output->edid.serial),
+              "%lu", (unsigned long)serial);
 
    for (i = EDID_OFFSET_DATA_BLOCKS; i <= EDID_OFFSET_LAST_BLOCK; i += 18)
      {
@@ -1195,7 +1196,7 @@ ecore_drm2_output_find(Ecore_Drm2_Device *device, int x, int y)
      {
         int ox, oy, ow, oh;
 
-        if (!output->enabled) continue;
+        if ((!output->enabled) || (!output->current_mode)) continue;
 
         ox = output->x;
         oy = output->y;
@@ -1212,14 +1213,24 @@ ecore_drm2_output_find(Ecore_Drm2_Device *device, int x, int y)
 EAPI void
 ecore_drm2_output_dpi_get(Ecore_Drm2_Output *output, int *xdpi, int *ydpi)
 {
+   if (xdpi) *xdpi = 0;
+   if (ydpi) *ydpi = 0;
+
    EINA_SAFETY_ON_NULL_RETURN(output);
    EINA_SAFETY_ON_TRUE_RETURN(!output->enabled);
+   if (!output->current_mode) return;
 
-   if (xdpi)
-     *xdpi = ((25.4 * (output->current_mode->width)) / output->pw);
+   if (xdpi && (output->pw > 0) && (output->current_mode->width > 0))
+     {
+        double val = (25.4 * (double)output->current_mode->width) / (double)output->pw;
+        if ((val >= 1.0) && (val <= INT_MAX)) *xdpi = (int)val;
+     }
 
-   if (ydpi)
-     *ydpi = ((25.4 * (output->current_mode->height)) / output->ph);
+   if (ydpi && (output->ph > 0) && (output->current_mode->height > 0))
+     {
+        double val = (25.4 * (double)output->current_mode->height) / (double)output->ph;
+        if ((val >= 1.0) && (val <= INT_MAX)) *ydpi = (int)val;
+     }
 }
 
 EAPI unsigned int

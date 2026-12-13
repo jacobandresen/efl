@@ -1796,6 +1796,7 @@ _edje_embryo_fn_send_message(Embryo_Program *ep, Embryo_Cell *params)
    Embryo_Cell *ptr;
 
    if (params[0] < (int)(sizeof(Embryo_Cell) * (2))) return 0;
+   n = (params[0] / (int)sizeof(Embryo_Cell)) + 1;
    ed = embryo_program_data_get(ep);
    type = params[1];
    id = params[2];
@@ -1812,61 +1813,69 @@ _edje_embryo_fn_send_message(Embryo_Program *ep, Embryo_Cell *params)
       {
          Embryo_Cell *cptr;
 
+         if (n < 4) return 0;
          cptr = embryo_data_address_get(ep, params[3]);
          if (cptr)
            {
-              Edje_Message_String *emsg;
+              Edje_Message_String emsg;
               int l;
               char *s;
 
               l = embryo_data_string_length_get(ep, cptr);
-              s = alloca(l + 1);
+              if ((l < 0) || (l > 1048576)) return 0;
+              s = malloc((size_t)l + 1);
+              if (!s) return 0;
               s[0] = 0;
               embryo_data_string_get(ep, cptr, s);
-              emsg = alloca(sizeof(Edje_Message_String));
-              emsg->str = s;
-              _edje_util_message_send(ed, EDJE_QUEUE_APP, type, id, emsg);
+              emsg.str = s;
+              _edje_util_message_send(ed, EDJE_QUEUE_APP, type, id, &emsg);
+              free(s);
            }
       }
       break;
 
       case EDJE_MESSAGE_INT:
       {
-         Edje_Message_Int *emsg;
+         Edje_Message_Int emsg;
 
-         emsg = alloca(sizeof(Edje_Message_Int));
+         if (n < 4) return 0;
          ptr = embryo_data_address_get(ep, params[3]);
-         if (ptr) emsg->val = (int)*ptr;
-         else emsg->val = 0;
-         _edje_util_message_send(ed, EDJE_QUEUE_APP, type, id, emsg);
+         if (ptr) emsg.val = (int)*ptr;
+         else emsg.val = 0;
+         _edje_util_message_send(ed, EDJE_QUEUE_APP, type, id, &emsg);
       }
       break;
 
       case EDJE_MESSAGE_FLOAT:
       {
-         Edje_Message_Float *emsg;
+         Edje_Message_Float emsg;
          float f;
 
-         emsg = alloca(sizeof(Edje_Message_Float));
+         if (n < 4) return 0;
          ptr = embryo_data_address_get(ep, params[3]);
          if (ptr)
            {
               f = EMBRYO_CELL_TO_FLOAT(*ptr);
-              emsg->val = (double)f;
+              emsg.val = (double)f;
            }
          else
-           emsg->val = 0.0;
-         _edje_util_message_send(ed, EDJE_QUEUE_APP, type, id, emsg);
+           emsg.val = 0.0;
+         _edje_util_message_send(ed, EDJE_QUEUE_APP, type, id, &emsg);
       }
       break;
 
       case EDJE_MESSAGE_STRING_SET:
       {
          Edje_Message_String_Set *emsg;
+         int count;
+         size_t extra;
 
-         n = (params[0] / sizeof(Embryo_Cell)) + 1;
-         emsg = alloca(sizeof(Edje_Message_String_Set) + ((n - 3 - 1) * sizeof(char *)));
-         emsg->count = n - 3;
+         if ((n < 3) || (n > 65539)) return 0;
+         count = n - 3;
+         extra = (count > 1) ? (size_t)(count - 1) : 0;
+         emsg = calloc(1, sizeof(Edje_Message_String_Set) + (extra * sizeof(char *)));
+         if (!emsg) return 0;
+         emsg->count = count;
          for (i = 3; i < n; i++)
            {
               Embryo_Cell *cptr;
@@ -1878,23 +1887,35 @@ _edje_embryo_fn_send_message(Embryo_Program *ep, Embryo_Cell *params)
                    char *s;
 
                    l = embryo_data_string_length_get(ep, cptr);
-                   s = alloca(l + 1);
-                   s[0] = 0;
-                   embryo_data_string_get(ep, cptr, s);
-                   emsg->str[i - 3] = s;
+                   if ((l < 0) || (l > 1048576)) l = 0;
+                   s = malloc((size_t)l + 1);
+                   if (s)
+                     {
+                        s[0] = 0;
+                        if (l > 0) embryo_data_string_get(ep, cptr, s);
+                        emsg->str[i - 3] = s;
+                     }
                 }
            }
          _edje_util_message_send(ed, EDJE_QUEUE_APP, type, id, emsg);
+         for (i = 0; i < count; i++)
+           free(emsg->str[i]);
+         free(emsg);
       }
       break;
 
       case EDJE_MESSAGE_INT_SET:
       {
          Edje_Message_Int_Set *emsg;
+         int count;
+         size_t extra;
 
-         n = (params[0] / sizeof(Embryo_Cell)) + 1;
-         emsg = alloca(sizeof(Edje_Message_Int_Set) + ((n - 3 - 1) * sizeof(int)));
-         emsg->count = n - 3;
+         if ((n < 3) || (n > 65539)) return 0;
+         count = n - 3;
+         extra = (count > 1) ? (size_t)(count - 1) : 0;
+         emsg = calloc(1, sizeof(Edje_Message_Int_Set) + (extra * sizeof(int)));
+         if (!emsg) return 0;
+         emsg->count = count;
          for (i = 3; i < n; i++)
            {
               ptr = embryo_data_address_get(ep, params[i]);
@@ -1902,16 +1923,22 @@ _edje_embryo_fn_send_message(Embryo_Program *ep, Embryo_Cell *params)
               else emsg->val[i - 3] = 0;
            }
          _edje_util_message_send(ed, EDJE_QUEUE_APP, type, id, emsg);
+         free(emsg);
       }
       break;
 
       case EDJE_MESSAGE_FLOAT_SET:
       {
          Edje_Message_Float_Set *emsg;
+         int count;
+         size_t extra;
 
-         n = (params[0] / sizeof(Embryo_Cell)) + 1;
-         emsg = alloca(sizeof(Edje_Message_Float_Set) + ((n - 3 - 1) * sizeof(double)));
-         emsg->count = n - 3;
+         if ((n < 3) || (n > 65539)) return 0;
+         count = n - 3;
+         extra = (count > 1) ? (size_t)(count - 1) : 0;
+         emsg = calloc(1, sizeof(Edje_Message_Float_Set) + (extra * sizeof(double)));
+         if (!emsg) return 0;
+         emsg->count = count;
          for (i = 3; i < n; i++)
            {
               float f;
@@ -1926,61 +1953,68 @@ _edje_embryo_fn_send_message(Embryo_Program *ep, Embryo_Cell *params)
                 emsg->val[i - 3] = 0.0;
            }
          _edje_util_message_send(ed, EDJE_QUEUE_APP, type, id, emsg);
+         free(emsg);
       }
       break;
 
       case EDJE_MESSAGE_STRING_INT:
       {
-         Edje_Message_String_Int *emsg;
          Embryo_Cell *cptr;
 
+         if (n < 5) return 0;
          cptr = embryo_data_address_get(ep, params[3]);
          if (cptr)
            {
+              Edje_Message_String_Int emsg;
               int l;
               char *s;
 
               l = embryo_data_string_length_get(ep, cptr);
-              s = alloca(l + 1);
+              if ((l < 0) || (l > 1048576)) return 0;
+              s = malloc((size_t)l + 1);
+              if (!s) return 0;
               s[0] = 0;
               embryo_data_string_get(ep, cptr, s);
-              emsg = alloca(sizeof(Edje_Message_String_Int));
-              emsg->str = s;
+              emsg.str = s;
               ptr = embryo_data_address_get(ep, params[4]);
-              if (ptr) emsg->val = (int)*ptr;
-              else emsg->val = 0;
-              _edje_util_message_send(ed, EDJE_QUEUE_APP, type, id, emsg);
+              if (ptr) emsg.val = (int)*ptr;
+              else emsg.val = 0;
+              _edje_util_message_send(ed, EDJE_QUEUE_APP, type, id, &emsg);
+              free(s);
            }
       }
       break;
 
       case EDJE_MESSAGE_STRING_FLOAT:
       {
-         Edje_Message_String_Float *emsg;
          Embryo_Cell *cptr;
 
+         if (n < 5) return 0;
          cptr = embryo_data_address_get(ep, params[3]);
          if (cptr)
            {
+              Edje_Message_String_Float emsg;
               int l;
               char *s;
               float f;
 
               l = embryo_data_string_length_get(ep, cptr);
-              s = alloca(l + 1);
+              if ((l < 0) || (l > 1048576)) return 0;
+              s = malloc((size_t)l + 1);
+              if (!s) return 0;
               s[0] = 0;
               embryo_data_string_get(ep, cptr, s);
-              emsg = alloca(sizeof(Edje_Message_String_Float));
-              emsg->str = s;
+              emsg.str = s;
               ptr = embryo_data_address_get(ep, params[4]);
               if (ptr)
                 {
                    f = EMBRYO_CELL_TO_FLOAT(*ptr);
-                   emsg->val = (double)f;
+                   emsg.val = (double)f;
                 }
               else
-                emsg->val = 0.0;
-              _edje_util_message_send(ed, EDJE_QUEUE_APP, type, id, emsg);
+                emsg.val = 0.0;
+              _edje_util_message_send(ed, EDJE_QUEUE_APP, type, id, &emsg);
+              free(s);
            }
       }
       break;
@@ -1990,20 +2024,30 @@ _edje_embryo_fn_send_message(Embryo_Program *ep, Embryo_Cell *params)
          Edje_Message_String_Int_Set *emsg;
          Embryo_Cell *cptr;
 
+         if ((n < 4) || (n > 65540)) return 0;
          cptr = embryo_data_address_get(ep, params[3]);
          if (cptr)
            {
-              int l;
+              int l, count;
+              size_t extra;
               char *s;
 
               l = embryo_data_string_length_get(ep, cptr);
-              s = alloca(l + 1);
+              if ((l < 0) || (l > 1048576)) return 0;
+              s = malloc((size_t)l + 1);
+              if (!s) return 0;
               s[0] = 0;
               embryo_data_string_get(ep, cptr, s);
-              n = (params[0] / sizeof(Embryo_Cell)) + 1;
-              emsg = alloca(sizeof(Edje_Message_String_Int_Set) + ((n - 4 - 1) * sizeof(int)));
+              count = n - 4;
+              extra = (count > 1) ? (size_t)(count - 1) : 0;
+              emsg = calloc(1, sizeof(Edje_Message_String_Int_Set) + (extra * sizeof(int)));
+              if (!emsg)
+                {
+                   free(s);
+                   return 0;
+                }
               emsg->str = s;
-              emsg->count = n - 4;
+              emsg->count = count;
               for (i = 4; i < n; i++)
                 {
                    ptr = embryo_data_address_get(ep, params[i]);
@@ -2011,6 +2055,8 @@ _edje_embryo_fn_send_message(Embryo_Program *ep, Embryo_Cell *params)
                    else emsg->val[i - 4] = 0;
                 }
               _edje_util_message_send(ed, EDJE_QUEUE_APP, type, id, emsg);
+              free(emsg);
+              free(s);
            }
       }
       break;
@@ -2020,20 +2066,30 @@ _edje_embryo_fn_send_message(Embryo_Program *ep, Embryo_Cell *params)
          Edje_Message_String_Float_Set *emsg;
          Embryo_Cell *cptr;
 
+         if ((n < 4) || (n > 65540)) return 0;
          cptr = embryo_data_address_get(ep, params[3]);
          if (cptr)
            {
-              int l;
+              int l, count;
+              size_t extra;
               char *s;
 
               l = embryo_data_string_length_get(ep, cptr);
-              s = alloca(l + 1);
+              if ((l < 0) || (l > 1048576)) return 0;
+              s = malloc((size_t)l + 1);
+              if (!s) return 0;
               s[0] = 0;
               embryo_data_string_get(ep, cptr, s);
-              n = (params[0] / sizeof(Embryo_Cell)) + 1;
-              emsg = alloca(sizeof(Edje_Message_String_Float_Set) + ((n - 4 - 1) * sizeof(double)));
+              count = n - 4;
+              extra = (count > 1) ? (size_t)(count - 1) : 0;
+              emsg = calloc(1, sizeof(Edje_Message_String_Float_Set) + (extra * sizeof(double)));
+              if (!emsg)
+                {
+                   free(s);
+                   return 0;
+                }
               emsg->str = s;
-              emsg->count = n - 4;
+              emsg->count = count;
               for (i = 4; i < n; i++)
                 {
                    float f;
@@ -2048,6 +2104,8 @@ _edje_embryo_fn_send_message(Embryo_Program *ep, Embryo_Cell *params)
                      emsg->val[i - 4] = 0.0;
                 }
               _edje_util_message_send(ed, EDJE_QUEUE_APP, type, id, emsg);
+              free(emsg);
+              free(s);
            }
       }
       break;

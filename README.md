@@ -1,6 +1,11 @@
 ![EFL](/data/readme/efl.png)
 # EFL
 
+> **A personal fork.** This `rinzai` branch is EFL as built for
+> [rinzai](https://github.com/jacobandresen/rinzai), with its own fixes and
+> defaults. It is not meant to be merged upstream (yet :D). For EFL
+> itself, use the upstream project and report bugs there (below).
+
 -----
 
 *Please report bugs/issues at*

@@ -16,6 +16,9 @@
 # include <evil_private.h> /* mmap */
 #else
 # include <sys/mman.h>
+# include <sys/wait.h>
+# include <unistd.h>
+# include <errno.h>
 #endif
 
 #ifndef O_BINARY
@@ -57,6 +60,7 @@ illegal_char(const char *str)
    return EINA_FALSE;
 }
 
+#ifdef _WIN32
 static void
 escape_copy(const char *src, char *dst)
 {
@@ -65,8 +69,10 @@ escape_copy(const char *src, char *dst)
 
    for (s = src, d = dst; *s; s++, d++)
      {
-        // FIXME: escape tab, newline linefeed and friends
         if ((*s == ' ')  ||
+            (*s == '\t') ||
+            (*s == '\n') ||
+            (*s == '\r') ||
             (*s == '!')  ||
             (*s == '"')  ||
             (*s == '#')  ||
@@ -77,9 +83,14 @@ escape_copy(const char *src, char *dst)
             (*s == '(')  ||
             (*s == ')')  ||
             (*s == '*')  ||
+            (*s == ';')  ||
+            (*s == '<')  ||
+            (*s == '>')  ||
+            (*s == '?')  ||
             (*s == '[')  ||
             (*s == '\\') ||
             (*s == ']')  ||
+            (*s == '^')  ||
             (*s == '`')  ||
             (*s == '{')  ||
             (*s == '|')  ||
@@ -93,6 +104,7 @@ escape_copy(const char *src, char *dst)
      }
    *d = 0;
 }
+#endif
 
 static void
 dotcat(char *dest, const char *src)
@@ -115,16 +127,24 @@ _load(Eina_File *ef, const char *key,
    Eina_Bool res = EINA_FALSE;
    int w = 0, h = 0, alpha = 0;
    const char *dot1 = NULL, *dot2 = NULL, *end, *p;
-   char *cmd = NULL, decoders[3][4096], buf[4096], intree[4096];
-   char *loader = "/evas/utils/evas_image_loader";
+   char decoders[3][4096], buf[4096], intree[4096];
+   const char *loader = "/evas/utils/evas_image_loader";
    char *img_loader = NULL;
+   char *img_loader_alloc = NULL;
    const char *libdir;
+   const char *filename;
    // eg $libdir/evas/generic_loaders
-   int cmd_len, len, decoders_num = 0, try_count = 0;
+   size_t len;
+   int decoders_num = 0, try_count = 0;
    int read_data = 0;
    char *tmpfname = NULL, *shmfname = NULL;
    DATA32 *body;
    FILE *f = NULL;
+#ifndef _WIN32
+   pid_t child_pid = -1;
+#else
+   char *cmd = NULL;
+#endif
 
    /* Where the helper that can read this file is.
     *
@@ -137,32 +157,32 @@ _load(Eina_File *ef, const char *key,
    if (bs_binary_generic_get(intree, sizeof(intree), "evas", "evas_image_loader"))
      {
         img_loader = intree;
-        cmd_len = strlen(img_loader);
      }
    else
      {
+        size_t loader_len;
+
         libdir = _evas_module_libdir_get();
-        cmd_len = strlen(libdir);
-        cmd_len += strlen(loader);
-        img_loader = alloca(cmd_len + 1);
-        strcpy(img_loader, libdir);
-        strcat(img_loader, loader);
+        loader_len = strlen(libdir) + strlen(loader) + 1;
+        img_loader_alloc = malloc(loader_len);
+        if (!img_loader_alloc)
+          {
+             *error = EVAS_LOAD_ERROR_RESOURCE_ALLOCATION_FAILED;
+             return EINA_FALSE;
+          }
+        snprintf(img_loader_alloc, loader_len, "%s%s", libdir, loader);
+        img_loader = img_loader_alloc;
      }
 
-   // params excluding file, key and loadopts
-   cmd_len += 5120; // up to 4096 for cmd plus 1024 for cmd line opts
-   cmd_len += strlen(eina_file_filename_get(ef)) * 2; // double in case of esc
-   if (key) cmd_len += strlen(key) * 2; // double in case every char is esc
-   cmd = alloca(cmd_len + 1);
-
-   len = strlen(eina_file_filename_get(ef));
+   filename = eina_file_filename_get(ef);
+   len = filename ? strlen(filename) : 0;
    if (len < 1)
      {
         *error = EVAS_LOAD_ERROR_DOES_NOT_EXIST;
-        return EINA_FALSE;
+        goto on_error;
      }
-   end = eina_file_filename_get(ef) + len;
-   for (p = end - 1; p >= eina_file_filename_get(ef); p--)
+   end = filename + len;
+   for (p = end - 1; p >= filename; p--)
      {
         if      ((!dot1) && (*p == '.')) dot1 = p;
         else if ((!dot2) && (*p == '.')) dot2 = p;
@@ -207,58 +227,124 @@ _load(Eina_File *ef, const char *key,
 
    for (try_count = 0; try_count < decoders_num; try_count++)
      {
-        // FIXME: strcats could be more efficient, not that it matters much
-        // here as we are about to build a cmd to exec via a shell that
-        // will interpret shell stuff and path hunt that will then exec the
-        // program itself that will dynamically link that will again
-        // parse the arguments and finally do something...
         if (access(decoders[try_count], X_OK)) continue;
 
-        strcpy(cmd, decoders[try_count]);
-        strcat(cmd, " ");
-        // filename first arg
-        len = strlen(cmd);
-        // escape any special chars with \ + char so if every char in a
-        // path is illegal/needs escape then at most we double the mem use
-        // for it and we accounted for that above when we calculated cmd_len
-        escape_copy(eina_file_filename_get(ef), cmd + len);
-        if (!get_data)
-          {
+#ifndef _WIN32
+        {
+           int pipefd[2];
+           char *argv[16];
+           char opt_scale[32], opt_dpi[32], opt_w[32], opt_h[32];
+           int argc = 0;
+
+           argv[argc++] = decoders[try_count];
+           argv[argc++] = (char *)filename;
+           if (!get_data)
+             argv[argc++] = "-head";
+           if (key)
+             {
+                argv[argc++] = "-key";
+                argv[argc++] = (char *)key;
+             }
+           if (opts->emile.scale_down_by > 1)
+             {
+                snprintf(opt_scale, sizeof(opt_scale), "%i", opts->emile.scale_down_by);
+                argv[argc++] = "-opt-scale-down-by";
+                argv[argc++] = opt_scale;
+             }
+           if (opts->emile.dpi > 0.0)
+             {
+                snprintf(opt_dpi, sizeof(opt_dpi), "%i", (int)(opts->emile.dpi * 1000.0));
+                argv[argc++] = "-opt-dpi";
+                argv[argc++] = opt_dpi;
+             }
+           if ((opts->emile.w > 0) && (opts->emile.h > 0))
+             {
+                snprintf(opt_w, sizeof(opt_w), "%i", opts->emile.w);
+                snprintf(opt_h, sizeof(opt_h), "%i", opts->emile.h);
+                argv[argc++] = "-opt-size";
+                argv[argc++] = opt_w;
+                argv[argc++] = opt_h;
+             }
+           argv[argc] = NULL;
+
+           if (pipe(pipefd) != 0) continue;
+           child_pid = fork();
+           if (child_pid < 0)
+             {
+                close(pipefd[0]);
+                close(pipefd[1]);
+                continue;
+             }
+           if (child_pid == 0)
+             {
+                close(pipefd[0]);
+                if (dup2(pipefd[1], STDOUT_FILENO) < 0) _exit(127);
+                close(pipefd[1]);
+                execv(decoders[try_count], argv);
+                _exit(127);
+             }
+           close(pipefd[1]);
+           f = fdopen(pipefd[0], "r");
+           if (!f)
+             {
+                close(pipefd[0]);
+                int status;
+                while (waitpid(child_pid, &status, 0) < 0 && errno == EINTR) ;
+                child_pid = -1;
+                continue;
+             }
+           break;
+        }
+#else
+        {
+           size_t cmd_len = strlen(decoders[try_count]) + 1024 + (len * 2) +
+                            (key ? strlen(key) * 2 : 0) + 1;
+           cmd = malloc(cmd_len);
+           if (!cmd)
+             {
+                *error = EVAS_LOAD_ERROR_RESOURCE_ALLOCATION_FAILED;
+                goto on_error;
+             }
+
+           strcpy(cmd, decoders[try_count]);
+           strcat(cmd, " ");
+           escape_copy(filename, cmd + strlen(cmd));
+           if (!get_data)
              strcat(cmd, " -head ");
-          }
-        if (key)
-          {
-             strcat(cmd, " -key ");
-             len = strlen(cmd);
-             // same here - already escape dobule size handled
-             escape_copy(key, cmd + len);
-          }
-        if (opts->emile.scale_down_by > 1)
-          {
-             strcat(cmd, " -opt-scale-down-by ");
-             snprintf(buf, sizeof(buf), "%i", opts->emile.scale_down_by);
-             strcat(cmd, buf);
-          }
-        if (opts->emile.dpi > 0.0)
-          {
-             strcat(cmd, " -opt-dpi ");
-             snprintf(buf, sizeof(buf), "%i", (int)(opts->emile.dpi * 1000.0));
-             strcat(cmd, buf);
-          }
-        if ((opts->emile.w > 0) &&
-            (opts->emile.h > 0))
-          {
-             strcat(cmd, " -opt-size ");
-             snprintf(buf, sizeof(buf), "%i %i", opts->emile.w, opts->emile.h);
-             strcat(cmd, buf);
-         }
-        f = popen(cmd, "r");
-        if (f) break;
+           if (key)
+             {
+                strcat(cmd, " -key ");
+                escape_copy(key, cmd + strlen(cmd));
+             }
+           if (opts->emile.scale_down_by > 1)
+             {
+                strcat(cmd, " -opt-scale-down-by ");
+                snprintf(buf, sizeof(buf), "%i", opts->emile.scale_down_by);
+                strcat(cmd, buf);
+             }
+           if (opts->emile.dpi > 0.0)
+             {
+                strcat(cmd, " -opt-dpi ");
+                snprintf(buf, sizeof(buf), "%i", (int)(opts->emile.dpi * 1000.0));
+                strcat(cmd, buf);
+             }
+           if ((opts->emile.w > 0) && (opts->emile.h > 0))
+             {
+                strcat(cmd, " -opt-size ");
+                snprintf(buf, sizeof(buf), "%i %i", opts->emile.w, opts->emile.h);
+                strcat(cmd, buf);
+             }
+           f = popen(cmd, "r");
+           free(cmd);
+           cmd = NULL;
+           if (f) break;
+        }
+#endif
      }
    if (!f)
      {
         *error = EVAS_LOAD_ERROR_DOES_NOT_EXIST;
-        return EINA_FALSE;
+        goto on_error;
      }
    while (fgets(buf, sizeof(buf), f))
      {
@@ -346,6 +432,7 @@ getdata:
         if ((tmpfname) || (shmfname))
           {
              int fd = -1;
+             size_t data_size = (size_t)w * (size_t)h * sizeof(DATA32);
 
              // open
              if (tmpfname)
@@ -356,17 +443,25 @@ getdata:
 #endif
              if (fd >= 0)
                {
-                  void *addr;
+                  struct stat st;
+                  Eina_Bool mapped_ok = EINA_FALSE;
 
-                  eina_mmap_safety_enabled_set(EINA_TRUE);
-
-                  // mmap
-                  addr = mmap(NULL, w * h * sizeof(DATA32),
-                              PROT_READ, MAP_SHARED, fd, 0);
-                  if (addr != MAP_FAILED)
+                  if ((fstat(fd, &st) == 0) && (st.st_size >= 0) &&
+                      ((size_t)st.st_size >= data_size))
                     {
-                       memcpy(body, addr, w * h * sizeof(DATA32));
-                       munmap(addr, w * h * sizeof(DATA32));
+                       void *addr;
+
+                       eina_mmap_safety_enabled_set(EINA_TRUE);
+
+                       // mmap
+                       addr = mmap(NULL, data_size,
+                                   PROT_READ, MAP_SHARED, fd, 0);
+                       if (addr != MAP_FAILED)
+                         {
+                            memcpy(body, addr, data_size);
+                            munmap(addr, data_size);
+                            mapped_ok = EINA_TRUE;
+                         }
                     }
                   // close
                   if (tmpfname)
@@ -381,6 +476,11 @@ getdata:
                        shm_unlink(shmfname);
                     }
 #endif
+                  if (!mapped_ok)
+                    {
+                       *error = EVAS_LOAD_ERROR_CORRUPT_FILE;
+                       goto on_error;
+                    }
                }
              else
                {
@@ -390,7 +490,9 @@ getdata:
           }
         else if (read_data)
           {
-             if (fread(body, w * h * sizeof(DATA32), 1, f) != 1)
+             size_t data_size = (size_t)w * (size_t)h * sizeof(DATA32);
+
+             if (fread(body, data_size, 1, f) != 1)
                {
                   *error = EVAS_LOAD_ERROR_CORRUPT_FILE;
                   goto on_error;
@@ -402,7 +504,18 @@ getdata:
    *error = EVAS_LOAD_ERROR_NONE;
 
  on_error:
+#ifndef _WIN32
+   if (f) fclose(f);
+   if (child_pid > 0)
+     {
+        int status;
+        while (waitpid(child_pid, &status, 0) < 0 && errno == EINTR) ;
+     }
+#else
+   free(cmd);
    if (f) pclose(f);
+#endif
+   free(img_loader_alloc);
    return res;
 }
 

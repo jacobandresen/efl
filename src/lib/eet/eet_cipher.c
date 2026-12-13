@@ -398,13 +398,18 @@ eet_identity_check(const void   *data_base,
    if (magic != EET_MAGIC_SIGN)
      return NULL;
 
-   if (sign_len + cert_len + sizeof(int) * 3 > signature_length)
+   if ((sign_len <= 0) || (cert_len <= 0) || (cert_len > (1024 * 1024)))
+     return NULL;
+
+   if (((uint64_t)sign_len + (uint64_t)cert_len + (sizeof(int) * 3)) >
+       (uint64_t)signature_length)
      return NULL;
 
    /* Update the signature and certificate pointer */
    sign = (unsigned char *)signature_base + sizeof(int) * 3;
    cert_der = sign + sign_len;
 
+   unsigned char *tmp_buf;
    const unsigned char *tmp;
    EVP_PKEY *pkey;
    X509 *x509;
@@ -416,9 +421,13 @@ eet_identity_check(const void   *data_base,
    int err;
 
    /* Strange but d2i_X509 seems to put 0 all over the place. */
-   tmp = alloca(cert_len);
-   memcpy((char *)tmp, cert_der, cert_len);
+   tmp_buf = malloc((size_t)cert_len);
+   if (!tmp_buf)
+     return NULL;
+   memcpy(tmp_buf, cert_der, (size_t)cert_len);
+   tmp = tmp_buf;
    x509 = d2i_X509(NULL, &tmp, cert_len);
+   free(tmp_buf);
    if (!x509)
      return NULL;
 
@@ -496,7 +505,7 @@ eet_identity_certificate_print(const unsigned char *certificate,
                                FILE                *out)
 {
 #ifdef HAVE_SIGNATURE
-   if (!certificate || !out || der_length <= 0)
+   if (!certificate || !out || der_length <= 0 || der_length > (1024 * 1024))
      {
         ERR("No certificate provided.");
         return;
@@ -504,13 +513,18 @@ eet_identity_certificate_print(const unsigned char *certificate,
 
    if (!emile_cipher_init()) return ;
 
+   unsigned char *tmp_buf;
    const unsigned char *tmp;
    X509 *x509;
 
    /* Strange but d2i_X509 seems to put 0 all over the place. */
-   tmp = alloca(der_length);
-   memcpy((char *)tmp, certificate, der_length);
+   tmp_buf = malloc((size_t)der_length);
+   if (!tmp_buf)
+     return;
+   memcpy(tmp_buf, certificate, (size_t)der_length);
+   tmp = tmp_buf;
    x509 = d2i_X509(NULL, &tmp, der_length);
+   free(tmp_buf);
    if (!x509)
      {
         INF("Not a valid certificate.");

@@ -28,13 +28,13 @@ _plane_cursor_size_get(int fd, int *width, int *height)
      {
         *width = 64;
         ret = sym_drmGetCap(fd, DRM_CAP_CURSOR_WIDTH, &caps);
-        if (ret == 0) *width = caps;
+        if ((ret == 0) && (caps > 0) && (caps <= INT_MAX)) *width = caps;
      }
    if (height)
      {
         *height = 64;
         ret = sym_drmGetCap(fd, DRM_CAP_CURSOR_HEIGHT, &caps);
-        if (ret == 0) *height = caps;
+        if ((ret == 0) && (caps > 0) && (caps <= INT_MAX)) *height = caps;
      }
 }
 
@@ -45,6 +45,8 @@ ecore_drm2_plane_assign(Ecore_Drm2_Output *output, Ecore_Drm2_Fb *fb, int x, int
    Ecore_Drm2_Plane *plane;
    Ecore_Drm2_Plane_State *pstate, *pstate_chosen = NULL;
 
+   EINA_SAFETY_ON_NULL_RETURN_VAL(output, NULL);
+   EINA_SAFETY_ON_NULL_RETURN_VAL(fb, NULL);
    if (!_ecore_drm2_use_atomic) return NULL;
 
    /* use algo based on format, size, etc to find a plane this FB can go in */
@@ -77,7 +79,8 @@ ecore_drm2_plane_assign(Ecore_Drm2_Output *output, Ecore_Drm2_Fb *fb, int x, int
           }
         else if (pstate->type.value == DRM_PLANE_TYPE_PRIMARY)
           {
-             if ((fb->w > output->current_mode->width) ||
+             if ((!output->current_mode) ||
+                 (fb->w > output->current_mode->width) ||
                  (fb->h > output->current_mode->height))
                continue;
 

@@ -782,7 +782,7 @@ eet_data_image_etc1_compressed_convert(int         *size,
                                        Eet_Image_Encoding lossy)
 {
    rg_etc1_pack_params param;
-   uint8_t *buffer;
+   uint8_t *buffer = NULL;
    uint32_t *data;
    uint32_t nl_width, nl_height;
    uint8_t header[8] = "TGV1";
@@ -875,7 +875,8 @@ eet_data_image_etc1_compressed_convert(int         *size,
 
    // Number of ETC1 blocks in a compressed block
    block_count = (macro_block_width * macro_block_height) / (4 * 4);
-   buffer = alloca(block_count * etc_block_size);
+   buffer = malloc((size_t)block_count * (size_t)etc_block_size);
+   if (!buffer) goto finish;
 
    // Write a whole plane (RGB or Alpha)
    for (int plane = 0; plane < num_planes; plane++)
@@ -1000,7 +1001,9 @@ eet_data_image_etc1_compressed_convert(int         *size,
                                case EET_COLORSPACE_RGBA8_ETC2_EAC:
                                  etc2_rgba8_block_pack(offset, (uint32_t *) todo, &param);
                                  break;
-                               default: return 0;
+                               default:
+                                 free(buffer);
+                                 return 0;
                               }
 
 #ifdef DEBUG_STATS
@@ -1063,6 +1066,7 @@ eet_data_image_etc1_compressed_convert(int         *size,
      } // planes
 
 finish:
+   free(buffer);
    if (alpha_texture) free(data);
    *size = eina_binbuf_length_get(r);
    result = eina_binbuf_string_steal(r);
@@ -1084,9 +1088,12 @@ _eet_data_image_grey_encode(const void *data,
    struct _JPEG_error_mgr jerr;
    JSAMPROW *jbuf;
    struct jpeg_compress_struct cinfo;
-   unsigned char *buf;
+   unsigned char * volatile buf = NULL;
 
-   buf = alloca(3 * w);
+   if ((w == 0) || (h == 0) || ((size_t)w > (SIZE_MAX / 3)))
+     return NULL;
+   buf = malloc((size_t)w * 3);
+   if (!buf) return NULL;
 
    cinfo.err = jpeg_std_error(&(jerr.pub));
    jerr.pub.error_exit = _eet_image_jpeg_error_exit_cb;
@@ -1094,6 +1101,7 @@ _eet_data_image_grey_encode(const void *data,
    jerr.pub.output_message = _eet_image_jpeg_output_message_cb;
    if (setjmp(jerr.setjmp_buffer))
      {
+        free(buf);
         return NULL;
      }
 
@@ -1101,6 +1109,7 @@ _eet_data_image_grey_encode(const void *data,
    if (eet_jpeg_membuf_dst(&cinfo, &dst, &sz))
      {
         jpeg_destroy_compress(&cinfo);
+        free(buf);
         return NULL;
      }
 
@@ -1133,12 +1142,16 @@ _eet_data_image_grey_encode(const void *data,
              buf[j++] = ((*ptr) >> 24) & 0xff;
              ptr++;
           }
-        jbuf = (JSAMPROW *)(&buf);
-        jpeg_write_scanlines(&cinfo, jbuf, 1);
+        {
+           JSAMPROW row = buf;
+           jbuf = &row;
+           jpeg_write_scanlines(&cinfo, jbuf, 1);
+        }
      }
 
    jpeg_finish_compress(&cinfo);
    jpeg_destroy_compress(&cinfo);
+   free(buf);
 
    *size = sz;
    return dst;
@@ -1157,8 +1170,11 @@ _eet_data_image_rgb_encode(const void *data,
    void *d = NULL;
    size_t sz = 0;
    JSAMPROW *jbuf;
-   unsigned int *grey;
-   unsigned char *buf;
+   unsigned int *grey = NULL;
+   unsigned char * volatile buf = NULL;
+
+   if ((w == 0) || (h == 0) || ((size_t)w > (SIZE_MAX / 3)))
+     return NULL;
 
    /* Try to encode this buffer as GRY8 or AGRY88.
       It is difficult to know if a different approach
@@ -1167,13 +1183,14 @@ _eet_data_image_rgb_encode(const void *data,
       manage to copy them up to the end, I will be
       able to encode them as a GRY8 texture.
     */
-   grey = malloc(sizeof (int) * w * h);
+   if ((size_t)w <= (SIZE_MAX / sizeof(int)) / (size_t)h)
+     grey = malloc(sizeof(int) * (size_t)w * (size_t)h);
    if (grey)
      {
         const unsigned int *pixels = data;
-        unsigned int i;
+        size_t i, total = (size_t)w * (size_t)h;
 
-        for (i = 0; i < w * h; i++)
+        for (i = 0; i < total; i++)
           {
              uint8_t r, g, b;
 
@@ -1185,7 +1202,7 @@ _eet_data_image_rgb_encode(const void *data,
              grey[i] = r << 24;
           }
 
-        if (i == w * h)
+        if (i == total)
           {
              d = _eet_data_image_grey_encode(grey, w, h, quality, size);
              free(grey);
@@ -1194,7 +1211,8 @@ _eet_data_image_rgb_encode(const void *data,
         free(grey);
      }
 
-   buf = alloca(3 * w);
+   buf = malloc((size_t)w * 3);
+   if (!buf) return NULL;
 
    memset(&cinfo, 0, sizeof (struct jpeg_compress_struct));
 
@@ -1203,13 +1221,17 @@ _eet_data_image_rgb_encode(const void *data,
    jerr.pub.emit_message = _eet_image_jpeg_emit_message_cb;
    jerr.pub.output_message = _eet_image_jpeg_output_message_cb;
    if (setjmp(jerr.setjmp_buffer))
-     return NULL;
+     {
+        free(buf);
+        return NULL;
+     }
 
    jpeg_create_compress(&cinfo);
 
    if (eet_jpeg_membuf_dst(&cinfo, &d, &sz))
      {
         jpeg_destroy_compress(&cinfo);
+        free(buf);
         return NULL;
      }
 
@@ -1248,12 +1270,16 @@ _eet_data_image_rgb_encode(const void *data,
              buf[j++] = ((*ptr)) & 0xff;
              ptr++;
           }
-        jbuf = (JSAMPROW *)(&buf);
-        jpeg_write_scanlines(&cinfo, jbuf, 1);
+        {
+           JSAMPROW row = buf;
+           jbuf = &row;
+           jpeg_write_scanlines(&cinfo, jbuf, 1);
+        }
      }
 
    jpeg_finish_compress(&cinfo);
    jpeg_destroy_compress(&cinfo);
+   free(buf);
 
    *size = sz;
    return d;
